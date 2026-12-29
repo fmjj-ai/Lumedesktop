@@ -1,4 +1,5 @@
 #include "platform/windows/control_center/status_strip.h"
+#include "platform/windows/control_center/battery_status.h"
 #include "platform/windows/control_center/input_profiles.h"
 #include "platform/windows/control_center/status_glyph.h"
 #include "platform/windows/dock/dock_text.h"
@@ -15,16 +16,19 @@ namespace {
 using Icon = StatusStrip::Icon;
 using Entry = LumeWidgetMenu::Entry;
 using Role = LumeWidgetMenu::Role;
-using dock_ui::Text;
+
 thread_local StatusStrip::Menu showMenu = nullptr;
 thread_local std::vector<std::pair<const void*, std::vector<RECT>>> topBarRegions;
 constexpr wchar_t ClassName[] = L"LumeNativeDesktopStatusIcons";
 constexpr int Height = 26;
 constexpr UINT RefreshMessage = WM_APP + 0x2d;
 
-std::wstring DateTime(bool full = false) {
-    const bool en = dock_ui::English();
-    const auto locale = Text(L"zh-CN", L"zh-TW", L"en-US");
+const wchar_t* Text(std::string_view language, const wchar_t* simplified, const wchar_t* traditional, const wchar_t* english) {
+    return language == "en" ? english : language == "zh-TW" ? traditional : simplified;
+}
+std::wstring DateTime(std::string_view language, bool full = false) {
+    const bool en = language == "en";
+    const auto locale = Text(language, L"zh-CN", L"zh-TW", L"en-US");
     SYSTEMTIME now{};
     GetLocalTime(&now);
     wchar_t date[80]{}, time[40]{};
@@ -60,13 +64,14 @@ std::optional<UINT> StatusStrip::PresentMenu(HWND owner, POINT point, const std:
     return showMenu ? showMenu(owner, point, entries, kind) : std::nullopt;
 }
 
-void StatusStrip::InputMenu(HWND owner, RECT anchor, HWND targetWindow) {
+void StatusStrip::InputMenu(HWND owner, RECT anchor, HWND targetWindow, std::string_view language) {
+    if (language.empty()) language = dock_ui::Language();
     const auto target = input_profiles::Identify(targetWindow?targetWindow:GetForegroundWindow());
     const auto profiles = input_profiles::Read(target.window);
     std::vector<Entry> entries;
     if(const auto native=input_profiles::ChineseMode(target.window)) {
-        entries.push_back({Text(L"中文输入",L"中文輸入",L"Chinese input"),2,Role::Action,*native,true});
-        entries.push_back({Text(L"英文输入",L"英文輸入",L"English input"),3,Role::Action,!*native,true});
+        entries.push_back({Text(language, L"中文输入",L"中文輸入",L"Chinese input"),2,Role::Action,*native,true});
+        entries.push_back({Text(language, L"英文输入",L"英文輸入",L"English input"),3,Role::Action,!*native,true});
         entries.push_back({L"",0,Role::Separator});
     }
     unsigned profileIndex=0;
@@ -74,7 +79,7 @@ void StatusStrip::InputMenu(HWND owner, RECT anchor, HWND targetWindow) {
         entries.push_back({profile.name, 100 + profileIndex++,
             Role::Action, profile.checked, target.thread != 0});
     if (!entries.empty()) entries.push_back({L"", 0, Role::Separator});
-    entries.push_back({Text(L"键盘设置…", L"鍵盤設定…", L"Keyboard settings…"), 1, Role::Settings});
+    entries.push_back({Text(language, L"键盘设置…", L"鍵盤設定…", L"Keyboard settings…"), 1, Role::Settings});
     const UINT id = Choose(owner, anchor, entries);
     if (!IsWindow(owner)) return;
     if(id==2||id==3) {
@@ -88,11 +93,12 @@ void StatusStrip::InputMenu(HWND owner, RECT anchor, HWND targetWindow) {
         Settings(owner, L"ms-settings:regionlanguage");
 }
 
-void StatusStrip::ClockMenu(HWND owner, RECT anchor) {
+void StatusStrip::ClockMenu(HWND owner, RECT anchor, std::string_view language) {
+    if (language.empty()) language = dock_ui::Language();
     const UINT id = Choose(owner, anchor, {
-        {DateTime(true), 0, Role::Action, false, false}, {L"", 0, Role::Separator},
-        {Text(L"日期和时间…", L"日期與時間…", L"Date and time…"), 1, Role::Settings},
-        {Text(L"通知设置…", L"通知設定…", L"Notification settings…"), 2, Role::Settings}});
+        {DateTime(language, true), 0, Role::Action, false, false}, {L"", 0, Role::Separator},
+        {Text(language, L"日期和时间…", L"日期與時間…", L"Date and time…"), 1, Role::Settings},
+        {Text(language, L"通知设置…", L"通知設定…", L"Notification settings…"), 2, Role::Settings}});
     if (id && IsWindow(owner)) Settings(owner, id == 1 ? L"ms-settings:dateandtime" : L"ms-settings:notifications");
 }
 
@@ -182,10 +188,8 @@ struct StatusStrip::Strip : std::enable_shared_from_this<Strip> {
         if (!window) return false;
         if (Suppressed()) { window_layer::WantHidden(window); ShowWindow(window, SW_HIDE); return true; }
         const auto target = GetForegroundWindow();
-        const auto badge = input_profiles::Badge(target), now = DateTime();
-        SYSTEM_POWER_STATUS state{};
-        const int level = GetSystemPowerStatus(&state) && !(state.BatteryFlag & 128) &&
-            state.BatteryLifePercent<=100 ? state.BatteryLifePercent : -1;
+        const auto badge = input_profiles::Badge(target), now = DateTime(dock_ui::Language());
+        const int level = ReadBattery().percent;
         const UINT scale = GetDpiForWindow(window);
         if (!force && level==battery && scale==dpi && date==now && input==badge) return true;
         HIGHCONTRASTW hc{sizeof(hc)};

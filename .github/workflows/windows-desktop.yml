@@ -1,0 +1,46 @@
+name: Windows Desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [desktop/classic-island, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 编译 Windows x64 客户端与剪贴板测试
+        run: ./native-rebuild/packaging/Build-Desktop.ps1
+      - name: 打包免安装目录和安装程序
+        run: ./native-rebuild/packaging/Package-Desktop.ps1
+      - name: 上传免安装版
+        if: ${{ !cancelled() && hashFiles('dist/OrbitDesk/SOURCE.txt') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitDesk-Windows-x64-portable
+          path: dist/OrbitDesk/
+          if-no-files-found: error
+          retention-days: 14
+      - name: 上传安装程序和校验文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitDesk-Windows-x64-setup
+          path: |
+            dist/OrbitDesk-*-x64.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

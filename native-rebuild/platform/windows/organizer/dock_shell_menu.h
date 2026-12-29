@@ -18,6 +18,7 @@ struct DockShellMenuOptions {
 };
 
 inline constexpr UINT DockShellMenuResultMessage=WM_APP+0x6c4;
+inline constexpr wchar_t DockShellMenuTitle[]=L"Lume";
 inline constexpr std::uint32_t DockShellMenuBit(DockShellMenuAction action) {
     const auto id=static_cast<unsigned>(action);
     return id>=2&&id<=static_cast<unsigned>(DockShellMenuAction::Last)?1u<<id:0;
@@ -53,6 +54,7 @@ inline bool AppendDockShellMenu(HMENU root,DockShellMenuOptions options,UINT com
         add(menu,A::RemoveFromLaunchpad,L"从启动台移除",L"從啟動台移除",L"Remove from Launchpad")&&
         add(menu,A::CloseWindow,L"关闭窗口",L"關閉視窗",L"Close window")&&
         add(menu,A::RenameCollection,L"重命名集合",L"重新命名集合",L"Rename collection")&&
+        add(menu,A::RenameItem,L"重命名",L"重新命名",L"Rename")&&
         add(menu,A::DeleteCollection,L"删除集合",L"刪除集合",L"Delete collection")&&
         add(menu,A::Remove,L"移除",L"移除",L"Remove")&&
         add(menu,A::NewCollection,L"新建集合",L"新增集合",L"New collection")&&
@@ -69,7 +71,7 @@ inline bool AppendDockShellMenu(HMENU root,DockShellMenuOptions options,UINT com
     }
     ok=ok&&add(menu,A::Settings,L"Dock 设置",L"Dock 設定",L"Dock settings")&&
         add(menu,A::CloseDock,L"关闭 Dock",L"關閉 Dock",L"Close Dock")&&
-        AppendMenuW(root,MF_POPUP,reinterpret_cast<UINT_PTR>(menu),L"Lume");
+        AppendMenuW(root,MF_POPUP,reinterpret_cast<UINT_PTR>(menu),DockShellMenuTitle);
     if(!ok)DestroyMenu(menu);
     return ok;
 }

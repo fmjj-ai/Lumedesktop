@@ -1,4 +1,6 @@
 /out/
+/build-artifacts/
+/dist/
 /build/
 /native-rebuild/out/
 /native-rebuild/build/

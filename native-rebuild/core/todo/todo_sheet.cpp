@@ -134,6 +134,7 @@ std::string SheetDate(calendar::Date d) { return DateText(d); }
 
 Json SheetRow(const TaskView &task, const ILocalTimePort &time) {
     Json row{{"id", task.id}, {"title", task.title}, {"notes", task.notes}, {"completed", task.completed},
+        {"quadrant", task.quadrant},
         {"color", ColorNames[std::min<std::size_t>(static_cast<std::size_t>(task.color), ColorNames.size() - 1)]},
         {"repeat", task.recurrence.has_value()}, {"date", ""}, {"time", ""}, {"end", ""},
         {"allDay", false}, {"days", 1}, {"endDate", ""}, {"subtasks", Json::array()},
@@ -173,6 +174,10 @@ std::string ReadSheetPatch(const Json &fields, const TaskView *existing, bool cr
         const auto notes = ParseText(*field, 10000);
         if (!notes) return "invalid";
         out.notes = *notes;
+    }
+    if (const auto field = fields.find("quadrant"); field != fields.end()) {
+        if (!field->is_number_integer() || !ValidQuadrant(field->get<std::int64_t>())) return "invalid";
+        out.quadrant = field->get<int>();
     }
     if (const auto field = fields.find("color"); field != fields.end()) {
         const auto color = ParseColor(*field);

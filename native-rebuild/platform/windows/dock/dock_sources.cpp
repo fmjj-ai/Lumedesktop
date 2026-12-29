@@ -308,7 +308,12 @@ std::vector<std::string> DesktopPaths() {
 std::string ShortcutTarget(const std::string& path, std::string* appId) {
     if (appId) appId->clear();
     const auto wide = OrganizerWide(path);
-    if (!EndsWithLnk(wide)) return path;
+    if (!EndsWithLnk(wide)) {
+        constexpr std::string_view appsFolder = "shell:AppsFolder\\";
+        if (appId && path.compare(0, appsFolder.size(), appsFolder) == 0)
+            *appId = OrganizerPathKey(path.substr(appsFolder.size()));
+        return path;
+    }
     IShellLinkW* link = nullptr;
     std::string result = path;
     if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) {
@@ -364,7 +369,8 @@ std::vector<dock::RunningApp> RunningApps() {
         }
         const auto frontWindow = reinterpret_cast<std::uint64_t>(window.handle);
         if (!window.name.empty()) {
-            ordered.push_back({sequence->second, {window.target, window.name, false, frontWindow, {frontWindow}}});
+            ordered.push_back({sequence->second, {window.target, window.name, false, frontWindow, {frontWindow},
+                window.appId, dock_identity::SharedHost(OrganizerWide(window.target))}});
             continue;
         }
         // Version resources are file reads; the Dock refreshes every few seconds.

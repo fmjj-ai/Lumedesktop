@@ -1,30 +1,13 @@
-# Lume Desktop · Windows 桌面模块
+# OrbitDesk · Windows x64
 
-这里公开了 Lume Desktop 1.2.0 的部分本地功能源码。你可以单独编译两个 C++ 静态库，运行单元测试，或将模块接入自己的 Windows 应用。
+OrbitDesk 是基于 Lume Desktop 的个人分支，使用 1.2.0 公开模块和 1.1.7 原生桌面框架、经典启动台、启动器与安装工程。不是上游官方发行版。
 
-| 功能 | 从这里开始 |
-| --- | --- |
-| Dock、启动台、顶部菜单栏 | [Dock 交互模型](native-rebuild/core/dock/)、[Windows 窗口](native-rebuild/platform/windows/dock/)、[菜单栏](native-rebuild/platform/windows/menu_bar/) |
-| 桌面图标、收纳和窗口吸附 | [图标策略](native-rebuild/core/desktop_icons/)、[收纳模型](native-rebuild/core/organizer/)、[组件布局](native-rebuild/core/widget/) |
-| 日历、待办和提醒 | [日历](native-rebuild/core/calendar/)、[待办](native-rebuild/core/todo/)、[提醒](native-rebuild/core/reminder/) |
-| 本地壁纸 | [多屏播放状态、偏好和收藏](native-rebuild/core/wallpaper/)、[静态图片](native-rebuild/platform/windows/wallpaper/) |
-| 灵动岛和桌面工具 | [灵动岛状态与布局](native-rebuild/core/dynamic_island/)、[环形菜单](native-rebuild/core/radial/)、[截图编辑器](native-rebuild/platform/windows/screenshot/) |
+- 启动台采用 Dock 附近的经典小窗口，不使用全屏遮罩。面板自身的玻璃效果仍可用。
+- 灵动岛保留即时提醒、岛内组件、剪贴板及文件暂存，不提供提醒历史和提醒归档。已有的旧版档案不作删除。
+- 在岛内剪贴板或「灵动岛 → 工具」中点击锁形图标锁定或解锁；箭头在当前组内上下移动。锁定组始终在前，清空只移除未锁定记录。容量由锁定项占满时先解锁或调高容量。
+- 在系统托盘右键菜单选择「显示 / 隐藏顶部菜单栏」。首次启动默认关闭。
 
-个性化材质目前仅支持 **Windows 11 25H2 之后的版本**。
-
-## 快速开始
-
-在 Visual Studio 2022 的 x64 开发者命令行中，从仓库根目录运行：
-
-```powershell
-cmake -S native-rebuild -B out -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build out --parallel 8
-ctest --test-dir out --output-on-failure
-```
-
-详细要求和接入示例见 [构建说明](BUILDING.md)。本次公开范围不含完整客户端宿主、在线服务、账号系统、会员专属功能或安装包工程，不能由此生成官方安装包。[展示图](showcase/) 来自此前版本，仅供参考。
-
-[更新记录](CHANGELOG.md) · [源码版本](SOURCE-REVISION.txt) · [第三方许可](THIRD-PARTY.md)
+**[下载与打包指南](BUILDING.md)** · [GitHub Actions](https://github.com/fmjj-ai/Lumedesktop/actions) · [第三方许可](THIRD-PARTY.md)
 
 ## 许可
 

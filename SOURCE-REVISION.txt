@@ -1,5 +1,4 @@
-版本：1.2.0（Windows 本地功能模块）
-来源提交：d02aa8618310de3f9467a43cb52ef2db1c265dec
-整理日期：2026-12-28 +08:00
-本次选取部分源码，独立配置构建目标，调整模块依赖、菜单、环形菜单配置校验及测试。
-来源提交用于标记版本基线。公开文件以本仓库当前提交为准，不对应完整安装包。
+OrbitDesk 1.2.0 · Windows x64
+公开功能模块：64fbd6e75cc72e2743634f7e0386c743861858e6（Lume 1.2.0，源码基线 d02aa8618310de3f9467a43cb52ef2db1c265dec）
+客户端框架、启动器、经典启动台与安装工程：a0435a714804e553391f0d1aa25cfaed06e42820（Lume 1.1.7）
+应用分支：https://github.com/fmjj-ai/Lumedesktop/tree/desktop/classic-island

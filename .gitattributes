@@ -1,4 +1,8 @@
 * text=auto eol=lf
+native-rebuild/vendor/taskbar-runtime/** -text -whitespace
+native-rebuild/ui/vendor/notes-math/** -text -whitespace
+native-rebuild/ui/vendor/notes-editor/** -text -whitespace
+native-rebuild/ui/music-visualizers/lumiere/** -text -whitespace
 showcase/** -text
 native-rebuild/vendor/nlohmann/json.hpp -text -whitespace
 native-rebuild/licenses/* -text -whitespace

@@ -109,7 +109,7 @@ inline void SubmitMaterial(WidgetMaterialRuntime& material,
         last = parameters;
         return;
     }
-    if (std::memcmp(&parameters, &last, sizeof(parameters)) == 0) return;
+    if (!parameters.lensCount && std::memcmp(&parameters, &last, sizeof(parameters)) == 0) return;
     material.Update(parameters);
     last = parameters;
 }

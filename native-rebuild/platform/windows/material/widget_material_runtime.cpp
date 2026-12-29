@@ -68,7 +68,8 @@ bool WidgetMaterialRuntime::Attach(const LumeMaterialParameters& p) {
 }
 bool WidgetMaterialRuntime::Update(const LumeMaterialParameters& p) {
     if(!handle_||!update_)return false;
-    if(std::memcmp(&parameters_,&p,sizeof(p))==0)return true;
+    // V10 的镜片数组由调用方复用，指针相同不代表矩形没有变化。
+    if((p.size<LumeMaterialParametersV10Size || !p.lensCount) && std::memcmp(&parameters_,&p,sizeof(p))==0)return true;
     if(!update_(handle_,&p))return false;
     parameters_=p;return true;
 }

@@ -1,36 +1,62 @@
 cmake_minimum_required(VERSION 3.25)
-project(LumeDesktopModules VERSION 1.2.0 LANGUAGES CXX)
+project(OrbitDesk VERSION 1.2.0 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT MSVC)
-    message(FATAL_ERROR "Use the MSVC toolchain and the Windows SDK.")
+  message(FATAL_ERROR "Windows x64, MSVC and the Windows SDK are required.")
 endif()
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/bigobj>" "$<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>")
 
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-add_compile_options(/utf-8 /EHsc /bigobj /Zc:__cplusplus)
-add_compile_definitions(_CRT_SECURE_NO_WARNINGS UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-                        _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 
-file(GLOB_RECURSE core_sources CONFIGURE_DEPENDS core/*.cpp)
-file(GLOB_RECURSE windows_sources CONFIGURE_DEPENDS platform/windows/*.cpp)
-add_library(lume-core STATIC ${core_sources})
-target_include_directories(lume-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_features(lume-core PUBLIC cxx_std_17)
-
-add_library(lume-windows STATIC ${windows_sources})
-target_link_libraries(lume-windows PUBLIC lume-core PRIVATE
-    user32 gdi32 d2d1 dwrite dwmapi windowscodecs gdiplus comctl32 shell32
-    ole32 oleaut32 uuid shlwapi advapi32 d3d11 d3dcompiler dxgi dbghelp
-    propsys comdlg32 uxtheme winmm runtimeobject powrprof pdh version
-)
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+endif()
 
 include(CTest)
-if(BUILD_TESTING)
-    file(GLOB module_tests CONFIGURE_DEPENDS tests/unit/*_test.cpp)
-    foreach(source IN LISTS module_tests)
-        get_filename_component(test_name "${source}" NAME_WE)
-        add_executable(${test_name} "${source}")
-        target_link_libraries(${test_name} PRIVATE lume-windows)
-        add_test(NAME ${test_name} COMMAND ${test_name})
-    endforeach()
+include(cmake/NativeWarnings.cmake)
+include(cmake/WebView2Sdk.cmake)
+
+set(LUME_SIGNED_TASKBAR_SOURCE "" CACHE PATH "Verified and signed taskbar payload prepared by the package script")
+set(lume_taskbar_source "${CMAKE_CURRENT_SOURCE_DIR}/vendor/taskbar-runtime/2026.1")
+if(LUME_SIGNED_TASKBAR_SOURCE)
+  set(lume_taskbar_source "${LUME_SIGNED_TASKBAR_SOURCE}")
 endif()
+
+include(cmake/LayerCore.cmake)
+include(cmake/LayerPlatform.cmake)
+include(cmake/LayerSessions.cmake)
+include(cmake/LayerApps.cmake)
+
+if(NOT BUILD_TESTING)
+  return()
+endif()
+add_subdirectory(tests/unit EXCLUDE_FROM_ALL)
+
+# Packaging consumes exact paths for a focused release probe set. Broader
+# developer tests remain available through CTest and are not a release gate.
+set(lume_acceptance_probe_targets
+  lume-webview-page-window-test lume-organizer-icon-fixture lume-ui-integrity-test
+  lume-application-settings-protocol-test
+  lume-application-settings-file-test lume-application-settings-session-test
+  lume-local-settings-file-store-test lume-desktop-settings-account-test
+  lume-control-center-native-test lume-application-tray-menu-test
+  lume-desktop-dock-settings-test lume-dock-context-menu-test
+  lume-dock-interaction-test lume-dock-application-layer-test
+  lume-organizer-drop-target-test lume-organizer-icons-test lume-organizer-session-test
+  lume-desktop-icons-session-test lume-taskbar-runtime-test lume-taskbar-session-test
+  lume-taskbar-payload-test lume-taskbar-frameworks-test
+  lume-installer-shutdown-test lume-application-settings-installer-test
+  lume-shell-activation-test)
+set(lume_acceptance_probe_json "{\n")
+set(lume_acceptance_probe_separator "")
+foreach(probe IN LISTS lume_acceptance_probe_targets)
+  string(APPEND lume_acceptance_probe_json
+    "${lume_acceptance_probe_separator}  \"${probe}\": \"$<TARGET_FILE:${probe}>\"")
+  set(lume_acceptance_probe_separator ",\n")
+endforeach()
+string(APPEND lume_acceptance_probe_json "\n}\n")
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/acceptance-probes-$<CONFIG>.json"
+  CONTENT "${lume_acceptance_probe_json}")

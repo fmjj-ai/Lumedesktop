@@ -35,18 +35,10 @@ struct LaunchpadPorts {
     std::function<bool(const dock::Entry&, POINT screen)> dropOutside;
     std::function<void()> leaveOutside;
     std::function<void(POINT screen)> backgroundContext;
-    // The maximize button toggled the full-screen launchpad (persist it).
+    // The maximize button toggled the full work-area launchpad (persist it).
     std::function<void(bool maximized)> maximized;
-    // An explicit shell image-list update invalidates existing file icons too.
-    std::function<void()> refreshIcons;
-    std::function<void()> pageChanged;
-    // The out-of-process Shell menu owns activation until its asynchronous reply.
-    std::function<bool()> shellMenuPending;
-    // Visual-only progress for the originating Dock; visibility remains owned
-    // by the ordinary callback until the launchpad fully closes.
-    std::function<void(BYTE)> returnOpacity;
 };
-// A fullscreen paged grid with a native search box. It springs open
+// A paged glass grid above the Dock with a native search box. It springs open
 // from the Dock and fades out on close. Items can be dragged to rearrange,
 // turning pages at the grid edges. It is an activated window: it closes on
 // Escape or when another program activates.
@@ -56,11 +48,9 @@ public:
     struct Layout {
         float width = 0, height = 0;
         int columns = 7, rows = 3;
-        bool dots = true;
-        float iconSide = 52;
         WidgetRect panel, search, add, grid, previous, next, page, back, maximize;
     };
-    enum class HitKind { None, Item, Add, Previous, Next, Back, Maximize, Page };
+    enum class HitKind { None, Item, Add, Previous, Next, Back, Maximize };
     struct HitResult {
         HitKind kind = HitKind::None;
         int index = -1;
@@ -69,8 +59,8 @@ public:
     LaunchpadWindow(HINSTANCE, LaunchpadPorts, Presentation = Presentation::Launchpad);
     ~LaunchpadWindow();
     bool Show(RECT dock, bool frosted, dock::Edge edge = dock::Edge::Bottom, bool transparent = false, bool acrylic = false);
-    // Prepare the hidden window and inventory. Show owns the drawing surfaces
-    // and material, which are released after the panel stays closed.
+    // Creates the window and its glass while hidden, so the first Show does not
+    // pay the material start-up during its opening animation.
     bool Prepare(RECT dock, bool frosted, dock::Edge edge = dock::Edge::Bottom, bool transparent = false, bool acrylic = false);
     // Animated close; Visible() is false immediately.
     void Hide();
@@ -80,15 +70,13 @@ public:
     void SetFrosted(bool);
     void SetMaterial(bool frosted, bool transparent, bool acrylic = false);
     bool SetAppearance(int panelScale,int iconScale);
-    // Maximized, the launchpad uses the entire monitor, including the Dock area.
+    // Maximized, the launchpad fills the monitor's work area above the Dock
+    // with square corners; otherwise it is the centred panel.
     bool SetMaximized(bool);
     bool Maximized() const;
-    // True only while the visible grid or its closing animation covers the screen.
-    bool CoversScreen() const;
     bool Paint();
     // Re-renders now, or once the open/close animation settles.
     void Invalidate();
-    void RefreshLanguage();
     void Stop();
     HWND Handle() const;
     HWND SearchHandle() const;
@@ -102,8 +90,6 @@ public:
     int Page() const;
     int Pages() const;
     std::vector<dock::Entry> PageEntries() const;
-    // Keep the departing page's icons cached while the two grids slide.
-    std::vector<dock::Entry> IconEntries() const;
     void Turn(int delta);
     // Testing: true while the open/close or item springs are moving.
     bool Animating() const;
@@ -117,16 +103,12 @@ public:
     // Testing: skip to the end of running animations.
     void Settle();
     static constexpr int MaximizedRows = 5;
-    // The launchpad fills its monitor. Collection popups stay compact.
-    static constexpr bool FullScreenOnly = true;
-    // Fullscreen has no restore-to-panel control.
+    // The maximize button is hidden for now (2026-11-06): no button, and a
+    // saved maximized preference is ignored. Flip to true to bring it back.
     static constexpr bool MaximizeAvailable = false;
     static Layout LayoutFor(float width, float height, bool collection = false,int iconScale = 100, bool maximized = false);
     static Layout PopupLayoutFor(float width, float height);
-    static Layout MaximizedLayoutFor(RECT screen, unsigned dpi,
-                                    bool collection = false, int iconScale = 100);
     static WidgetRect Cell(const Layout&, int index);
-    static WidgetRect PagerDot(const Layout&, int page, int pages, int targetPage);
     static HitResult Hit(const Layout&, std::size_t itemsOnPage, int page, int pages, float x, float y,
                          bool collection = false);
 private:

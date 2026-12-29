@@ -23,8 +23,7 @@ class ControlCenterWindow final {
     ~ControlCenterWindow();
     ControlCenterWindow(const ControlCenterWindow &) = delete;
     ControlCenterWindow &operator=(const ControlCenterWindow &) = delete;
-    // anchor: the control center icon on screen. Opens above it, or closes
-    // when already open. A click that just closed the panel does not reopen it.
+    // 按屏幕坐标锚点和边缘定位；重复点击同一入口关闭，其他入口可切换页面。
     bool Toggle(HINSTANCE instance, HWND owner, RECT anchor, Material material = Material::Liquid,
                 dock::Edge edge = dock::Edge::Bottom, Page page = Page::Home, bool fromMenuBar = false);
     // Read one system snapshot asynchronously into a hidden lightweight HWND.

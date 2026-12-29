@@ -234,6 +234,9 @@ public:
     }
   }
 
+  bool Capturing() const { return capturing; }
+  bool UsingWallpaper() const { return !wallpapers.empty(); }
+
   void BeginCapture() {
     if (capturing) return;
     g_glassCaptureRegistry.BeginCapture(graphics);
@@ -258,6 +261,12 @@ public:
   // region visible through the lens is copied into its normal mipmapped scene.
   void PrepareWallpaper(const std::vector<RECT>& monitors, RECT desktop, bool fadeLaunchpad) {
     auto& cache = graphics->wallpapers;
+    if (!fadeLaunchpad) {
+      for (auto& tile : wallpapers) if (tile.outgoing) {
+        tile.outgoing.reset();
+        pendingScene = true;
+      }
+    }
     if (monitors.size() == wallpapers.size() &&
         std::equal(monitors.begin(), monitors.end(), wallpapers.begin(),
             [&](const RECT& monitor, const WallpaperTile& tile) { return cache.Current(tile.frame, monitor, desktop); }))
@@ -446,13 +455,16 @@ private:
     // allocation for every widget. Source viewports retain screen coordinates.
     context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
     context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-    RECT scissor = {(std::max)(0L, lens.left - left), (std::max)(0L, lens.top - top),
-        (std::min)(static_cast<LONG>(width), lens.right - left), (std::min)(static_cast<LONG>(height), lens.bottom - top)};
+    RECT scissor = {0, 0, width, height};
     context->RSSetScissorRects(1, &scissor);
     D3D11_VIEWPORT full = {0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     context->RSSetViewports(1, &full);
+    // 对齐区也进入 mip 链，尺寸缩小时不能保留上一帧或相邻屏的颜色。
     context->PSSetShader(clear.Get(), nullptr, 0);
     context->Draw(3, 0);
+    scissor.right = lens.right - left;
+    scissor.bottom = lens.bottom - top;
+    context->RSSetScissorRects(1, &scissor);
     context->OMSetBlendState(blend.Get(), nullptr, 0xffffffff);
     context->PSSetShader(blit.Get(), nullptr, 0);
     const auto drawSource = [&](const RECT& rect, ID3D11ShaderResourceView* source) {

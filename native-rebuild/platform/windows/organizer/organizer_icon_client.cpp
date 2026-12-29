@@ -1,4 +1,5 @@
 #include "platform/windows/organizer/organizer_icon_client.h"
+#include "platform/windows/dock/dock_text.h"
 #include "platform/windows/organizer/organizer_icons.h"
 #include "platform/windows/organizer/organizer_icon_protocol.h"
 #include "platform/windows/organizer/shell_open.h"
@@ -126,10 +127,11 @@ public:
         message_->menuPathCount=static_cast<std::uint32_t>(paths.size());
         message_->menuPathLength=static_cast<std::uint32_t>(length);
         message_->result=Result::Pending;
+        message_->dockLanguage=dockReply?(dock.english?1u:dock.traditional?2u:0u):
+            (dock_ui::English()?1u:dock_ui::Language()=="zh-TW"?2u:0u);
         if(dockReply){
             message_->dockActions=dock.actions;
             message_->dockMaterial=static_cast<std::uint32_t>(dock.material);
-            message_->dockLanguage=dock.english?1u:dock.traditional?2u:0u;
             InterlockedExchange(&message_->dockPhase,DockPreparing);
         }
         ResetEvent(reply_.value);

@@ -1209,6 +1209,7 @@ struct WidgetMenuOptions {
 	std::optional<unsigned> panelColor;
 	UINT colorCommand = IDM_LUME_WIDGET_COLOR;
 	std::optional<int> positionMode;
+	bool nativeColors = false;
 };
 MenuItem ExtraEntry(const Entry& entry) {
     const auto kind=entry.role==Role::Size?MenuKind::Size:entry.children.empty()?MenuKind::Root:MenuKind::Choices;
@@ -1222,7 +1223,7 @@ UINT ShowWidgetRoot(HWND owner, POINT point, MenuState& state,
 	WidgetMenuOptions options = {}, std::optional<bool> canCreateChecklist = {},
 	bool desktopWidget = true)
 {
-	const auto root = std::move(state.items);
+	auto root = std::move(state.items);
 	if (widgetPresenter) {
 		std::vector<Entry> entries;
 		bool hasCreate = false;
@@ -1261,6 +1262,17 @@ UINT ShowWidgetRoot(HWND owner, POINT point, MenuState& state,
 		else if (desktopWidget && !hasCreate)
 			entries.push_back({L"新建组件", LumeWidgetMenu::CreateCommand, Role::Create, false, false});
 		if (const auto selected = widgetPresenter(owner, point, entries)) return *selected;
+	}
+	// 经典宿主使用原生弹窗，直接使用与自定义菜单相同的实例颜色和命令。
+	if (options.nativeColors) {
+		auto material = std::find_if(root.begin(), root.end(), [](const MenuItem& item) { return item.submenu == MenuKind::Material; });
+		if (canCreateChecklist.has_value())
+			material = root.insert(material, {L"新建清单", 53, MenuKind::Root, MenuIcon::Create, false, false, *canCreateChecklist}) + 1;
+		auto after = root.insert(material + 1, {L"基础色", options.colorCommand, MenuKind::Root, MenuIcon::Color, false, false, true, {}, options.color}) + 1;
+		if (options.highlightColor)
+			after = root.insert(after, {L"强调色", 22, MenuKind::Root, MenuIcon::Color, false, false, true, {}, options.highlightColor}) + 1;
+		if (state.material.selected == kMaterialSolidCommand && options.panelColor)
+			root.insert(after, {L"背景基础色", LumeWidgetMenu::PanelColorCommand, MenuKind::Root, MenuIcon::Color, false, false, true, {}, options.panelColor});
 	}
 	return ShowPopup(owner, point, MenuKind::Root, state.x, state.y, state.scalePercent, state.locked,
 		&root, state.material, state.calendarTheme, state.timeStyle, false, state.scope, state.organizer, state.clockMaterial, state.dockText);
@@ -1327,6 +1339,7 @@ UINT LumeWidgetMenu::ShowActions(HWND owner, POINT position, bool canRefresh,
 	state.calendarTheme = calendarTheme;
 	WidgetMenuOptions options;
 	if (canCalendarTheme) {
+		options.nativeColors = calendarBaseColor.has_value();
 		options.color = calendarBaseColor.value_or(0xffffffu);
 		options.colorCommand = 23;
 		options.highlightColor = calendarAccentColor.value_or(0x0a84ffu);
@@ -1387,7 +1400,7 @@ UINT LumeWidgetMenu::ShowPerformance(HWND owner, POINT position, int style, bool
 	performanceMenuStyle = style;
 	state.material = MaterialMenu::Widget(frosted,none).WithAcrylic(acrylicAvailable, acrylic);
 	WidgetMenuOptions options;
-	if (style == 2 || style == 3) options.color = color;
+	if (style == 2 || style == 3) { options.color = color; options.nativeColors = true; }
 	return ShowWidgetRoot(owner, position, state, options);
 }
 UINT LumeWidgetMenu::ShowPanel(HWND owner, POINT position, const std::vector<PanelEntry>& actions, const wchar_t* styleTitle,
@@ -1735,6 +1748,7 @@ UINT LumeWidgetMenu::ShowTodayTodo(HWND owner,POINT position,bool item,bool writ
     state.material = MaterialMenu::Calendar(frosted,solid,none).WithAcrylic(acrylicAvailable, acrylic);
     WidgetMenuOptions options;
     options.color = textColor;
+    options.nativeColors = true;
     options.colorCommand = TextColorCommand;
     options.panelColor = panelColor;
     return ShowWidgetRoot(owner, position, state, options, canCreate);

@@ -2,6 +2,7 @@
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include <functional>
 #include <memory>
+#include <string_view>
 
 namespace lume::platform::windows::control_center {
 // One non-activating strip on each selected desktop. The Dock owns the single
@@ -15,8 +16,8 @@ public:
     static void SetMenu(Menu menu);
     static std::optional<UINT> PresentMenu(HWND, POINT, const std::vector<LumeWidgetMenu::Entry>&, MenuKind);
     static void SetTopBarRegions(const void* owner, const std::vector<RECT>& regions);
-    static void InputMenu(HWND owner, RECT anchor, HWND target = nullptr);
-    static void ClockMenu(HWND owner, RECT anchor);
+    static void InputMenu(HWND owner, RECT anchor, HWND target = nullptr, std::string_view language = {});
+    static void ClockMenu(HWND owner, RECT anchor, std::string_view language = {});
     StatusStrip();
     ~StatusStrip();
     StatusStrip(const StatusStrip&) = delete;

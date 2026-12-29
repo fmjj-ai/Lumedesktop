@@ -1,0 +1,10 @@
+option(ORBIT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+
+function(lume_enable_native_warnings target)
+  set_property(TARGET ${target} PROPERTY COMPILE_WARNING_AS_ERROR ${ORBIT_WARNINGS_AS_ERRORS})
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /utf-8)
+  elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+endfunction()

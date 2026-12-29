@@ -11,6 +11,8 @@ inline std::optional<ControlCenterWindow::Page> ControlPage(control_center::Stat
     case Icon::Wifi: return Page::Wifi;
     case Icon::Bluetooth: return Page::Bluetooth;
     case Icon::Sound: return Page::Sound;
+    case Icon::Display: return Page::Display;
+    case Icon::Focus: return Page::Focus;
     case Icon::Battery: return Page::Battery;
     case Icon::Center: return Page::Home;
     default: return std::nullopt;

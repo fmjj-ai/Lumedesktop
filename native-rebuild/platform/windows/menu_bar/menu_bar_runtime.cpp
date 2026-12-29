@@ -846,8 +846,8 @@ struct MenuBarRuntime::Impl {
             }).detach();
             return;
         }
-        if (icon == Icon::Input) { control_center::StatusStrip::InputMenu(bar.window, anchor,target); return; }
-        if (icon == Icon::Clock) { control_center::StatusStrip::ClockMenu(bar.window, anchor); return; }
+        if (icon == Icon::Input) { control_center::StatusStrip::InputMenu(bar.window, anchor, target, language); return; }
+        if (icon == Icon::Clock) { control_center::StatusStrip::ClockMenu(bar.window, anchor, language); return; }
         if (icon == Icon::Search) {
             for (const int key : {VK_LWIN, VK_RWIN, VK_CONTROL, VK_MENU, VK_SHIFT})
                 if (GetAsyncKeyState(key) & 0x8000) { OpenSettings(bar.window, L"ms-settings:search"); return; }
