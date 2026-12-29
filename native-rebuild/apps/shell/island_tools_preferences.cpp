@@ -7,10 +7,11 @@ using Json = nlohmann::json;
 constexpr std::size_t MaxFileBytes = 1024;
 Json Encode(const IslandToolsSettings& value) {
     const auto& p = value.history;
+    // v1 固定要求 stashEnabled 布尔字段；读取时仅验证类型，保存时始终写关闭。
     return {{"history", {{"days",p.days},{"order",static_cast<int>(p.order)},{"clearOnExit",p.clearOnExit},
                          {"text",p.text},{"links",p.links},
                          {"images",p.images},{"files",p.files}}},
-        {"clipboardEnabled", value.clipboardEnabled}, {"stashEnabled", value.stashEnabled},
+        {"clipboardEnabled", value.clipboardEnabled}, {"stashEnabled", false},
         {"clipboardLimit", value.clipboardLimit}};
 }
 bool Decode(const Json& value, IslandToolsSettings& out) {
@@ -39,8 +40,7 @@ bool Decode(const Json& value, IslandToolsSettings& out) {
         policy.text = h["text"]; policy.links = h["links"]; policy.images = h["images"]; policy.files = h["files"];
         if (!policy.Valid()) return false;
     }
-    out = {value["clipboardEnabled"].get<bool>() && !wasPaused, value["stashEnabled"].get<bool>(),
-        value["clipboardLimit"].get<int>(), policy};
+    out = {value["clipboardEnabled"].get<bool>() && !wasPaused, value["clipboardLimit"].get<int>(), policy};
     return true;
 }
 }

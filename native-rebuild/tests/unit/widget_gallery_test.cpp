@@ -14,6 +14,7 @@
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/wallpaper/static_image.h"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -169,6 +170,7 @@ win::WidgetBitmap SaveWindow(HWND hwnd,const fs::path& path) {
     void* pixels=nullptr;auto bitmap=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
     auto dc=CreateCompatibleDC(nullptr);auto old=SelectObject(dc,bitmap);
     SendMessageW(hwnd,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);
+    GdiFlush();
     win::WidgetBitmap frame{static_cast<unsigned>(r.right),static_cast<unsigned>(r.bottom),{}};
     const auto* data=static_cast<const std::uint32_t*>(pixels);
     frame.pixels.assign(data,data+frame.width*frame.height);
@@ -434,8 +436,16 @@ void Run(const fs::path& root) {
         const auto firstCover=wallpapers.TitleCover();
         Check(firstCover&&firstCover->width&&firstCover->height,"first wallpaper cover ready before either panel");
         bool animations=false;
-        options.wallpaperHandler=[&](HWND h,RECT r){if(h){++wallpaperOpens;wallpapers.Toggle(h,r,"zh-CN",animations);}else wallpapers.Close();};
-        options.widgetHandler=[&](HWND h,RECT r){if(h){++widgetOpens;panel.Toggle(h,r,"zh-CN",animations);}else{++dismissals;panel.Close();}};
+        using PopupMaterial=menu_bar::PopupMaterial;
+        PopupMaterial wallpaperRequest=PopupMaterial::Frosted,widgetRequest=PopupMaterial::Frosted;
+        options.wallpaperHandler=[&](HWND h,RECT r,PopupMaterial material){
+            if(h){++wallpaperOpens;wallpaperRequest=material;wallpapers.Toggle(h,r,"zh-CN",animations,material);}
+            else wallpapers.Close();
+        };
+        options.widgetHandler=[&](HWND h,RECT r,PopupMaterial material){
+            if(h){++widgetOpens;widgetRequest=material;panel.Toggle(h,r,"zh-CN",animations,material);}
+            else{++dismissals;panel.Close();}
+        };
         win::MenuBarRuntime bar;
         menu_bar::Preferences prefs;
         Check(bar.Initialize(options,prefs),"bar starts");
@@ -515,7 +525,7 @@ void Run(const fs::path& root) {
         SendMessageW(popup,WM_KEYDOWN,VK_RETURN,0);Pump();
         Check(prompts==1&&addClicks==4&&!panel.Handle(),"member previews stay visible but guest keyboard activation is gated");
         panel.SetMembership(true,{});
-        panel.Toggle(handle,bar.WidgetAnchor(handle),"zh-CN",false);Pump();
+        panel.Toggle(handle,bar.WidgetAnchor(handle),"zh-CN",false,prefs.Popup());Pump();
         popup=panel.Handle();
         showStyle(C::MusicStyleVinylCompact,"panel-music-membership.png");
         SendMessageW(popup,WM_KEYDOWN,VK_RETURN,0);Pump();
@@ -532,7 +542,7 @@ void Run(const fs::path& root) {
                 popupCanvas.note&&popupCanvas.note==settingsCanvas.note,
                 "the shared popup path retains the caption font in every language");
             const auto anchor=bar.WidgetAnchor(handle);
-            panel.Toggle(handle,anchor,language,false);Pump();
+            panel.Toggle(handle,anchor,language,false,prefs.Popup());Pump();
             Check(panel.Handle()!=nullptr,"localized panel opens");
             SaveWindow(panel.Handle(),root/(std::string("panel-")+language+".png"));
             SendMessageW(panel.Handle(),WM_KEYDOWN,VK_ESCAPE,0);Pump();
@@ -545,6 +555,9 @@ void Run(const fs::path& root) {
             bool covered=false;
             for(auto h=GetWindow(handle,GW_HWNDFIRST);h;h=GetWindow(h,GW_HWNDNEXT)) {
                 if(!source||GetPropW(h,window_ids::GlassSurfaceOwnerProp)!=source||!IsWindowVisible(h))continue;
+                // 液态的宽阴影层允许穿透；非穿透层的区域不能截住按钮，实际命中仍要验证。
+                constexpr LONG_PTR passThrough=WS_EX_LAYERED|WS_EX_TRANSPARENT;
+                if(prefs.Popup()==PopupMaterial::Liquid&&(GetWindowLongPtrW(h,GWL_EXSTYLE)&passThrough)==passThrough)continue;
                 RECT rect{};GetWindowRect(h,&rect);
                 auto region=CreateRectRgn(0,0,0,0);
                 if(GetWindowRgn(h,region)!=ERROR) {
@@ -554,7 +567,7 @@ void Run(const fs::path& root) {
                 }
                 DeleteObject(region);
             }
-            Check(!covered,"popup material overlaps the shortcut strip");
+            Check(!covered,"non-click-through popup surface must not overlap the shortcut strip");
             Check(receiver==handle,"actual pointer reaches the adjacent shortcut");
             const auto point=MAKELPARAM(screen.x-bounds.left,screen.y-bounds.top);
             SendMessageW(receiver,WM_LBUTTONDOWN,MK_LBUTTON,point);
@@ -562,11 +575,21 @@ void Run(const fs::path& root) {
             SendMessageW(handle,WM_LBUTTONUP,0,point);
             Pump(800);
         };
+        const auto checkShape=[&](HWND window,RECT anchor,const win::WidgetBitmap& frame,bool pointed) {
+            RECT rect{};
+            Check(GetWindowRect(window,&rect)&&rect.top>=anchor.bottom,"panel opens below its own anchor");
+            const auto center=anchor.left+(anchor.right-anchor.left)/2;
+            const int x=std::clamp<int>(center-rect.left,dip(32),dip(248));
+            const auto alphaAt=[&](int px,int y){return frame.pixels.at(dip(y)*frame.width+px)>>24;};
+            Check((alphaAt(x,5)!=0)==pointed&&alphaAt(x,14)!=0&&alphaAt(dip(1),14)==0,
+                "popup input alpha matches its pointer or rounded body");
+        };
         for(bool enabled:{false,true}) {
             animations=enabled;
             shortcut(bar.WallpaperAnchor(handle),enabled);
             Check(wallpapers.Handle()&&!panel.Handle(),"single press to wallpaper");
             const auto wallpaperFrame=SaveWindow(wallpapers.Handle(),root/(enabled?"wallpaper-animated.png":"wallpaper-title.png"));
+            checkShape(wallpapers.Handle(),bar.WallpaperAnchor(handle),wallpaperFrame,true);
             const auto wallpaperDpi=GetDpiForWindow(wallpapers.Handle());
             const auto alphaAt=[&](int x,int y){
                 return wallpaperFrame.pixels.at(MulDiv(y,wallpaperDpi,96)*wallpaperFrame.width+MulDiv(x,wallpaperDpi,96))>>24;
@@ -581,19 +604,22 @@ void Run(const fs::path& root) {
             Check(!wallpapers.Handle()&&panel.Handle(),"single press to widgets despite cancellation");
         }
         Check(wallpaperOpens==2&&widgetOpens==3,"one toggle per press in both directions");
+        Check(wallpaperRequest==PopupMaterial::Frosted&&widgetRequest==PopupMaterial::Frosted,"default panel requests");
+        checkShape(panel.Handle(),bar.WidgetAnchor(handle),SaveWindow(panel.Handle(),root/"panel-shared-cover.png"),true);
         const auto materialCount=bar.Inspect().materialLeases;
         prefs.material=menu_bar::Material::Liquid;
-        Check(bar.Apply(prefs)&&bar.Handles()==handles,"liquid glass applies without recreating the bar");
+        Check(bar.Apply(prefs)&&bar.Handles()==handles&&!panel.Handle(),"glass switch closes the old panel without recreating the bar");
         Pump(1000);
-        const auto liquid=bar.Inspect();
-        Check(liquid.materialLeases==materialCount&&liquid.materialsReady>0&&!liquid.materialFailures,
-            "liquid glass uses the existing material presenter and reaches a ready frame");
+        const auto presenter=bar.Inspect();
+        Check(presenter.materialLeases==materialCount&&presenter.materialsReady>0&&!presenter.materialFailures,
+            "the existing bar material presenter reaches a ready frame");
         Check(bar.CaptureFrame(handle,barFrame)&&WritePng(barFrame,(root/"top-bar-liquid.png").wstring()),"liquid bar foreground");
-        SaveWindow(panel.Handle(),root/"panel-shared-cover.png");
         shortcut(bar.WallpaperAnchor(handle),false);
-        Check(wallpapers.Handle()&&!panel.Handle(),"liquid bar wallpaper shortcut remains clickable");
+        Check(wallpapers.Handle()&&!panel.Handle()&&wallpaperRequest==PopupMaterial::Liquid,"wallpaper requests liquid glass");
+        checkShape(wallpapers.Handle(),bar.WallpaperAnchor(handle),SaveWindow(wallpapers.Handle(),root/"wallpaper-liquid.png"),false);
         shortcut(bar.WidgetAnchor(handle),false);
-        Check(panel.Handle()&&!wallpapers.Handle(),"liquid bar widget shortcut remains clickable");
+        Check(panel.Handle()&&!wallpapers.Handle()&&widgetRequest==PopupMaterial::Liquid,"gallery requests liquid glass");
+        checkShape(panel.Handle(),bar.WidgetAnchor(handle),SaveWindow(panel.Handle(),root/"panel-liquid.png"),false);
         RECT panelBounds{};GetClientRect(panel.Handle(),&panelBounds);
         click(panel.Handle(),dip(120),panelBounds.bottom-dip(20));
         Pump(160);
@@ -602,13 +628,13 @@ void Run(const fs::path& root) {
         MONITORINFO monitor{sizeof(monitor)};
         Check(GetMonitorInfoW(MonitorFromRect(&lowAnchor,MONITOR_DEFAULTTONEAREST),&monitor),"short viewport monitor");
         lowAnchor.bottom=monitor.rcWork.bottom-338;lowAnchor.top=lowAnchor.bottom-30;
-        panel.Toggle(handle,lowAnchor,"en",false);Pump();
+        panel.Toggle(handle,lowAnchor,"en",false,prefs.Popup());Pump();
         Check(panel.Handle()!=nullptr,"short viewport panel opens");
         SendMessageW(panel.Handle(),WM_KEYDOWN,VK_END,0);Pump();
         SendMessageW(panel.Handle(),WM_KEYDOWN,VK_RETURN,0);Pump();
         Check(addClicks==6,"short viewport keyboard selection remains reachable");
         panel.Close();
-        panel.Toggle(handle,bar.WidgetAnchor(handle),"zh-CN",true);Pump(400);
+        panel.Toggle(handle,bar.WidgetAnchor(handle),"zh-CN",true,prefs.Popup());Pump(400);
         auto animated=panel.Handle();
         for(int tab=1;tab<4;++tab) {
             const auto before=SaveWindow(animated,root/("tab-before-"+std::to_string(tab)+".png"));
@@ -624,7 +650,7 @@ void Run(const fs::path& root) {
         SendMessageW(animated,WM_KEYDOWN,VK_HOME,0);
         SendMessageW(animated,WM_KEYDOWN,VK_RETURN,0);Pump();
         Check(addClicks==7&&last==C::WeatherStyle1,"fast reversal keeps destination page actions");
-        panel.Close();wallpapers.Toggle(handle,bar.WallpaperAnchor(handle),"zh-CN",false);Pump(70);
+        panel.Close();wallpapers.Toggle(handle,bar.WallpaperAnchor(handle),"zh-CN",false,prefs.Popup());Pump(70);
         const auto wallpaperWindow=wallpapers.Handle();
         const auto panelDpi=GetDpiForWindow(wallpaperWindow);
         const auto px=[&](int v){return MulDiv(v,panelDpi,96);};
@@ -748,7 +774,7 @@ void Run(const fs::path& root) {
               "only the combined action label changes on download");
         for (const auto* locale : {"en","zh-TW"}) {
             wallpapers.Close();
-            wallpapers.Toggle(handle,bar.WallpaperAnchor(handle),locale,true);
+            wallpapers.Toggle(handle,bar.WallpaperAnchor(handle),locale,true,prefs.Popup());
             Pump(350);
             const auto localized=wallpapers.Handle();
             SendMessageW(localized,WM_KEYDOWN,VK_LEFT,0);

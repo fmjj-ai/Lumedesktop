@@ -53,7 +53,7 @@ struct IslandNotification {
 enum class IslandSize { Small, Standard, Large };
 enum class IslandShape { Standard, Capsule };
 enum class IslandCountdownStyle { Standard, Violet };
-enum class IslandPage { Music, Reminder, Clipboard, Files };
+enum class IslandPage { Music, Reminder, Clipboard };
 struct IslandTodo {
     std::string id;
     std::wstring title, time;

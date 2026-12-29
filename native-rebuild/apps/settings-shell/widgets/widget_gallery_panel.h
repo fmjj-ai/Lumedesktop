@@ -1,5 +1,6 @@
 #pragma once
 #include "apps/settings-shell/widgets/widget_gallery.h"
+#include "core/menu_bar/menu_bar.h"
 #include <windows.h>
 #include <functional>
 #include <memory>
@@ -16,7 +17,7 @@ public:
     void Configure(const SettingsCanvas*, std::function<bool(const WidgetGalleryEntry&)>,
         std::function<void()>,
         std::function<std::shared_ptr<const platform::windows::wallpaper::StaticImage>()> titleCover = {});
-    void Toggle(HWND bar, RECT anchor, const std::string& language, bool animations);
+    void Toggle(HWND bar, RECT anchor, const std::string& language, bool animations, menu_bar::PopupMaterial material);
     void Close();
     HWND Handle() const;
 private:

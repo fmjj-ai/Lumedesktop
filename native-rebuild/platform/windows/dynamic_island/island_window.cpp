@@ -7,14 +7,9 @@
 #include "platform/windows/dynamic_island/notification_icon.h"
 #include "platform/windows/dynamic_island/notification_display_policy.h"
 #include "platform/windows/dynamic_island/island_tools_data.h"
-#include "platform/windows/organizer/organizer_icons.h"
-#include "platform/windows/organizer/organizer_icon_client.h"
-#include "platform/windows/organizer/organizer_drop_target.h"
-#include "platform/windows/organizer/shell_drag.h"
 #include "platform/windows/organizer/organizer_motion.h"
 #include "core/organizer/organizer_interaction.h"
 #include "vendor/nlohmann/json.hpp"
-#include <shellapi.h>
 #include <shlobj.h>
 #include "core/dynamic_island/island_shape.h"
 #include "platform/windows/dynamic_island/island_shape_mask.h"
@@ -59,9 +54,9 @@ namespace {
 constexpr auto ClassName = lume::window_ids::IslandClass;
 constexpr UINT_PTR TickTimer = 1, AnimationTimer = 2, HoverTimer = 3, CollapseTimer = 4, BarsTimer = 5, IdleTimer = 6, NoticeTimer = 7,
     CalendarTimer = 8, ClockFlipTimer = 9, CopyFeedbackTimer = 11,
-    ClipboardRetryTimer=12,ToolMotionTimer=13,StageFeedbackTimer=14,ToolReorderTimer=15;
+    ClipboardRetryTimer=12,ToolReorderTimer=15;
 constexpr UINT ForegroundMessage = WM_APP + 0x6e2, OutsideMessage = WM_APP + 0x6e3, FrameMessage = WM_APP + 0x6e4,
-               PerformanceMessage = WM_APP + 0x6e5, FileIconMessage = WM_APP + 0x6e6,ToolsChangedMessage=WM_APP+0x6e7;
+               PerformanceMessage = WM_APP + 0x6e5, ToolsChangedMessage = WM_APP + 0x6e7;
 // Base sizes in DIP before the size option scales them.
 constexpr float IdleWidth = 120, IdleHeight = 30;
 constexpr float CompactWidth = 236, CompactHeight = dynamic_island::CompactShapeHeight;
@@ -306,7 +301,6 @@ struct IslandWindow::Impl {
     WidgetRect seekBand;
     double seekPreview = 0, seekDuration = 0;
     POINT pressPoint{};
-    bool draggingFile=false;
     bool homeSelectedExplicitly=false;
     Spring width, height, presence, tuck, shape; // shape: 0 capsule, 1 attached.
     Spring pageFade;  // 0 right after a page change, 1 settled.
@@ -333,24 +327,16 @@ struct IslandWindow::Impl {
     float vinylDegrees=0;
     bool vinylMotion=false;
     std::shared_ptr<IslandToolsData> tools=std::make_shared<IslandToolsData>();
-    bool fileDragOver=false;
-    unsigned fileDragCount=0,clipboardRetries=0;
-    std::vector<std::wstring> arrivingFiles;
-    double fileArrivalAt=-1;
-    unsigned stagedCount=0;
-    bool clipboardListening = false,fileDropAttached=false;
-    std::size_t clipboardOffset=0,fileOffset=0;
+    unsigned clipboardRetries=0;
+    bool clipboardListening=false;
+    std::size_t clipboardOffset=0;
     organizer::Interaction toolInteraction;
     OrganizerMotion toolMotion;
     std::optional<OrganizerPoint> toolPointer;
     OrganizerPoint toolDragOffset;
     std::string toolPrimary;
     std::vector<std::string> toolDragOrigin;
-    IslandPage toolDragPage=IslandPage::Clipboard;
     double toolMotionAt=0,toolScrollAt=0;
-    OrganizerIconCache fileIcons;
-    OrganizerDropTarget fileDrop;
-    std::atomic<HWND> fileIconTarget{nullptr};
     bool copyFeedback=false;
     int copiedHit=-1;
     DWORD selfCopySequence=0,lastClipboardSequence=0;
@@ -562,15 +548,19 @@ struct IslandWindow::Impl {
         const float fit=std::min(1.f,available/desired);
         return {desired*fit,WorkspaceTop+(WorkspaceHeight()+WorkspaceBottom)*fit};
     }
-    float ToolPanelWidth(float panelWidth = ToolWidth) const {
+    float ToolPanelWidth() const {
         float available=CanvasWidth;
         MONITORINFO monitor{sizeof(monitor)};
         if(!sampleRendering&&ReadMonitor(monitor))
             available=std::max(280.f,static_cast<float>(monitor.rcWork.right-monitor.rcWork.left)*96.f/
                 (static_cast<float>(dpi)*LiveScale(true))-24);
-        return std::min(panelWidth,std::min(available,CanvasWidth));
+        return std::min(ToolWidth,available);
     }
-    bool ToolPage() const {return page==IslandPage::Clipboard||page==IslandPage::Files;}
+    bool ToolPage() const {return page==IslandPage::Clipboard;}
+    std::size_t ClipboardScrollLimit() const {
+        const auto count=tools->history.size();
+        return count>ClipboardRows?count-ClipboardRows:0;
+    }
 
     void Targets() {
         shape.target=Attached()?1.f:0.f;
@@ -1238,34 +1228,29 @@ struct IslandWindow::Impl {
         Control(2, cx, 128, alpha);
         Control(3, cx + 72, 128, alpha);
     }
-    std::size_t FileColumns(float w) const {return static_cast<std::size_t>(std::max(1.f,std::floor((w-36)/68))); }
-    std::vector<std::string> ToolIds(bool clipboard) const {
+    std::vector<std::string> ToolIds() const {
         std::vector<std::string> ids;
-        if(clipboard)for(const auto& entry:tools->history)ids.push_back(std::to_string(entry->id));
-        else for(const auto& path:tools->files)ids.push_back(text::Utf8(path));
+        ids.reserve(tools->history.size());
+        for(const auto& entry:tools->history)ids.push_back(std::to_string(entry->id));
         return ids;
     }
-    organizer::Collection ToolCollection(bool clipboard) const {
-        organizer::Collection collection;collection.id=clipboard?"island-clipboard":"island-files";
-        collection.layout=clipboard?organizer::Layout::List:organizer::Layout::Icons;
-        for(const auto& id:ToolIds(clipboard)){organizer::Item item;item.id=id;collection.items.push_back(std::move(item));}
+    organizer::Collection ToolCollection(const std::vector<std::string>& ids) const {
+        organizer::Collection collection;collection.id="island-clipboard";
+        collection.layout=organizer::Layout::List;
+        collection.items.reserve(ids.size());
+        for(const auto& id:ids){organizer::Item item;item.id=id;collection.items.push_back(std::move(item));}
         return collection;
     }
     OrganizerLayout ToolLayout(const organizer::Collection& collection,float w,float h,bool usePreview) const {
         OrganizerLayout layout;layout.viewport={14,35,w-28,h-65};
-        const bool clipboard=collection.layout==organizer::Layout::List;
-        const auto shown=clipboard?ClipboardRows:FileColumns(w),offset=clipboard?clipboardOffset:fileOffset;
         const auto& order=toolInteraction.Preview();
-        const float cell=(w-36)/static_cast<float>(shown);
-        for(std::size_t slot=0;slot<shown&&offset+slot<collection.items.size();++slot){
-            auto index=offset+slot;
-            if(usePreview&&order.size()==collection.items.size()){
+        for(std::size_t slot=0;slot<ClipboardRows&&clipboardOffset+slot<collection.items.size();++slot){
+            auto index=clipboardOffset+slot;
+            if(usePreview){
                 const auto found=std::find_if(collection.items.begin(),collection.items.end(),[&](const auto& item){return item.id==order[index];});
-                if(found==collection.items.end())continue;
                 index=static_cast<std::size_t>(found-collection.items.begin());
             }
-            layout.cells.push_back({index,clipboard?WidgetRect{14,35+static_cast<float>(slot)*24,w-30,22}:
-                WidgetRect{18+static_cast<float>(slot)*cell,35,cell-4,94}});
+            layout.cells.push_back({index,WidgetRect{14,35+static_cast<float>(slot)*24,w-30,22}});
         }
         return layout;
     }
@@ -1280,16 +1265,14 @@ struct IslandWindow::Impl {
         if(hwnd&&GetCapture()==hwnd)ReleaseCapture();
     }
     bool BeginToolDrag(LPARAM l) {
-        const bool clipboard=page==IslandPage::Clipboard;
-        const int first=clipboard?ClipboardItemFirst:3100;
-        if(!ToolPage()||pressed<first||pressed>=first+static_cast<int>(clipboard?tools->history.size():tools->files.size()))return false;
+        const auto index=static_cast<std::size_t>(pressed-ClipboardItemFirst);
+        if(!ToolPage()||index>=tools->history.size()||tools->history[index]->id!=pressedClipId)return false;
         const auto found=std::find_if(toolHits.begin(),toolHits.end(),[&](const auto& hit){return hit.action==pressed;});
         if(found==toolHits.end())return false;
-        if(clipboard&&tools->ClipIndex(pressedClipId)!=static_cast<std::size_t>(pressed-first))return false;
-        toolDragOrigin=ToolIds(clipboard);toolPrimary=toolDragOrigin[static_cast<std::size_t>(pressed-first)];
+        toolDragOrigin=ToolIds();toolPrimary=toolDragOrigin[index];
         toolInteraction.Clear();
         if(!toolInteraction.BeginDrag(toolDragOrigin,toolPrimary))return false;
-        toolDragPage=page;toolPointer=ToolPoint(l);
+        toolPointer=ToolPoint(l);
         const auto start=ToolPoint(MAKELPARAM(pressPoint.x,pressPoint.y));
         toolDragOffset={start.x-found->rect.x+viewSlide,start.y-found->rect.y};
         copiedHit=-1;KillTimer(hwnd,CopyFeedbackTimer);KillTimer(hwnd,CollapseTimer);toolScrollAt=Seconds();
@@ -1297,9 +1280,8 @@ struct IslandWindow::Impl {
     }
     void PreviewToolDrag() {
         if(!toolInteraction.Dragging()||!toolPointer)return;
-        const bool clipboard=toolDragPage==IslandPage::Clipboard;
-        if(page!=toolDragPage||ToolIds(clipboard)!=toolDragOrigin){CancelToolDrag();return;}
-        const auto collection=ToolCollection(clipboard);
+        if(!ToolPage()||ToolIds()!=toolDragOrigin){CancelToolDrag();return;}
+        const auto collection=ToolCollection(toolDragOrigin);
         const auto layout=ToolLayout(collection,width.x,height.x,false);
         const auto point=*toolPointer;
         if(!Inside(layout.viewport,point.x,point.y))return;
@@ -1312,13 +1294,12 @@ struct IslandWindow::Impl {
         std::size_t slot=targets.size();float closest=1e30f;
         for(std::size_t i=0;i<targets.size();++i){
             const auto r=targets[i].bounds;
-            const float dx=point.x-r.x-r.width/2,dy=point.y-r.y-r.height/2;
-            const float distance=dx*dx+dy*dy;
+            const float distance=std::abs(point.y-r.y-r.height/2);
             if(distance<closest){closest=distance;slot=i;}
         }
         if(!targets.empty()){
             const auto last=targets.back().bounds;
-            if(clipboard?point.y>=last.y+last.height:point.x>=last.x+last.width)slot=targets.size();
+            if(point.y>=last.y+last.height)slot=targets.size();
         }
         // With a scrolled viewport, its last visible item is followed by the
         // next hidden item, rather than by the end of the whole collection.
@@ -1328,64 +1309,33 @@ struct IslandWindow::Impl {
             const auto next=layout.cells.back().index+1;
             if(next<collection.items.size())before=collection.items[next].id;
         }
-        if(clipboard){
-            const auto index=static_cast<std::size_t>(std::find(toolDragOrigin.begin(),toolDragOrigin.end(),toolPrimary)-toolDragOrigin.begin());
-            const auto locked=tools->LockedCount();
-            const auto first=index<locked?0:locked, end=index<locked?locked:toolDragOrigin.size();
-            const auto candidate=before?static_cast<std::size_t>(std::find(toolDragOrigin.begin(),toolDragOrigin.end(),*before)-toolDragOrigin.begin()):toolDragOrigin.size();
-            const auto boundary=std::clamp(candidate,first,end);
-            before=boundary<toolDragOrigin.size()?std::optional{toolDragOrigin[boundary]}:std::nullopt;
-        }
+        const auto index=static_cast<std::size_t>(std::find(toolDragOrigin.begin(),toolDragOrigin.end(),toolPrimary)-toolDragOrigin.begin());
+        const auto locked=tools->LockedCount();
+        const auto first=index<locked?0:locked, end=index<locked?locked:toolDragOrigin.size();
+        const auto candidate=before?static_cast<std::size_t>(std::find(toolDragOrigin.begin(),toolDragOrigin.end(),*before)-toolDragOrigin.begin()):toolDragOrigin.size();
+        const auto boundary=std::clamp(candidate,first,end);
+        before=boundary<toolDragOrigin.size()?std::optional{toolDragOrigin[boundary]}:std::nullopt;
         toolInteraction.MoveBefore(before);
     }
     int ToolScrollDirection() const {
-        if(!toolInteraction.Dragging()||!toolPointer||page!=toolDragPage)return 0;
-        const bool clipboard=page==IslandPage::Clipboard;
-        const auto count=clipboard?tools->history.size():tools->files.size(),shown=clipboard?ClipboardRows:FileColumns(width.x);
-        const auto offset=clipboard?clipboardOffset:fileOffset;
+        if(!toolInteraction.Dragging()||!toolPointer||!ToolPage())return 0;
         const auto p=*toolPointer;
-        if(clipboard){
-            if(p.x<14||p.x>width.x-14)return 0;
-            if(p.y>=30&&p.y<47&&offset)return -1;
-            if(p.y>143&&p.y<height.x-27&&offset+shown<count)return 1;
-        }else if(p.y>=35&&p.y<129){
-            if(p.x>=0&&p.x<32&&offset)return -1;
-            if(p.x>width.x-32&&p.x<width.x&&offset+shown<count)return 1;
-        }
+        if(p.x<14||p.x>width.x-14)return 0;
+        if(p.y>=30&&p.y<47&&clipboardOffset)return -1;
+        if(p.y>143&&p.y<height.x-27&&clipboardOffset<ClipboardScrollLimit())return 1;
         return 0;
     }
     void EndToolDrag(bool commit) {
         if(!toolInteraction.Dragging())return;
-        const bool clipboard=toolDragPage==IslandPage::Clipboard;
-        const auto ids=ToolIds(clipboard),order=toolInteraction.Preview();
-        const bool changed=commit&&ids==toolDragOrigin&&ids!=order&&order.size()==ids.size();
-        if(changed&&clipboard){
-            const auto from=static_cast<std::size_t>(std::find(ids.begin(),ids.end(),toolPrimary)-ids.begin());
+        const auto& order=toolInteraction.Preview();
+        if(commit&&order!=toolDragOrigin&&ToolIds()==toolDragOrigin){
+            const auto from=static_cast<std::size_t>(std::find(toolDragOrigin.begin(),toolDragOrigin.end(),toolPrimary)-toolDragOrigin.begin());
             const auto to=static_cast<std::size_t>(std::find(order.begin(),order.end(),toolPrimary)-order.begin());
             const auto id=tools->history[from]->id;
-            if(tools->MoveClip(from,to)){FollowClip(id);NotifyTools(false);}
-        }else if(changed){
-            const auto original=tools->files;
-            for(std::size_t i=0;i<order.size();++i)tools->files[i]=original[static_cast<std::size_t>(std::find(ids.begin(),ids.end(),order[i])-ids.begin())];
-            NotifyTools();
+            if(tools->MoveClip(from,to)){FollowClip(id);NotifyTools();}
         }
         CancelToolDrag();
         Activity();if(hwnd)Place();
-    }
-    void DragStagedOutside() {
-        const auto ids=ToolIds(false);
-        const auto found=std::find(ids.begin(),ids.end(),toolPrimary);
-        if(found==ids.end()){EndToolDrag(false);return;}
-        const auto path=tools->files[static_cast<std::size_t>(found-ids.begin())];
-        EndToolDrag(false);
-        draggingFile=true;KillTimer(hwnd,CollapseTimer);
-        const auto effect=DragPathsOutWithEffect(hwnd,{path},DROPEFFECT_COPY|DROPEFFECT_MOVE|DROPEFFECT_LINK);
-        draggingFile=false;
-        if((effect&DROPEFFECT_MOVE)||GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES){
-            const auto held=std::find(tools->files.begin(),tools->files.end(),path);
-            if(held!=tools->files.end())RemoveStaged(static_cast<std::size_t>(held-tools->files.begin()));
-        }
-        if(hwnd){Hover(false);Activity();Animate();}
     }
     void DrawToolDelete(WidgetRect r,int hit,float alpha) {
         auto& c=*canvas;const bool hot=hoverHit==hit;
@@ -1403,12 +1353,11 @@ struct IslandWindow::Impl {
         toolHits.clear();
         if(alpha<=.01f)return;
         auto& c=*canvas;
-        const bool clipboard=page==IslandPage::Clipboard;
-        clipboardOffset=std::min(clipboardOffset,tools->history.size()>ClipboardRows?tools->history.size()-ClipboardRows:0);
-        const auto columns=FileColumns(w);
-        fileOffset=std::min(fileOffset,tools->files.size()>columns?tools->files.size()-columns:0);
-        if(toolInteraction.Dragging()&&(page!=toolDragPage||ToolIds(clipboard)!=toolDragOrigin))CancelToolDrag();
-        const auto collection=ToolCollection(clipboard);
+        const auto scrollLimit=ClipboardScrollLimit();
+        clipboardOffset=std::min(clipboardOffset,scrollLimit);
+        const auto ids=ToolIds();
+        if(toolInteraction.Dragging()&&ids!=toolDragOrigin)CancelToolDrag();
+        const auto collection=ToolCollection(ids);
         const auto layout=ToolLayout(collection,w,h,toolInteraction.Dragging());
         const double now=Seconds();
         const auto& motion=toolMotion.Update(collection,layout,toolPointer,toolInteraction.Dragged(),toolPrimary,
@@ -1418,7 +1367,7 @@ struct IslandWindow::Impl {
             if(toolMotion.Active()||toolInteraction.Dragging())SetTimer(hwnd,ToolReorderTimer,16,nullptr);
             else KillTimer(hwnd,ToolReorderTimer);
         }
-        const auto addHit=[&](WidgetRect r,int action,std::uint64_t id=0){
+        const auto addHit=[&](WidgetRect r,int action,std::uint64_t id){
             const float right=std::min(w-14,r.x+r.width),bottom=std::min(h-30,r.y+r.height);
             r.x=std::max(14.f,r.x);r.y=std::max(32.f,r.y);r.width=right-r.x;r.height=bottom-r.y;
             // Floating cells draw last and must also win overlapping hits.
@@ -1426,130 +1375,83 @@ struct IslandWindow::Impl {
         };
         c.PushClip({14,32,w-28,h-62});
         for(const auto& slot:motion.slots){
-            c.Rounded(slot,clipboard?5.f:7.f,0xffffff,.035f*alpha);
-            c.DashedRounded({slot.x+.5f,slot.y+.5f,slot.width-1,slot.height-1},clipboard?5.f:7.f,0xffffff,.22f*alpha);
+            c.Rounded(slot,5.f,0xffffff,.035f*alpha);
+            c.DashedRounded({slot.x+.5f,slot.y+.5f,slot.width-1,slot.height-1},5.f,0xffffff,.22f*alpha);
         }
         c.PopClip();
-        const auto empty=[&](const std::wstring& title,const std::wstring& hint){
-            c.Text(title,{20,82,w-40,22},12,0xffffff,.76f*alpha,WidgetTextWeight::Medium,WidgetTextAlign::Center);
-            c.Text(hint,{20,108,w-40,18},10.5f,0xffffff,.38f*alpha,WidgetTextWeight::Normal,WidgetTextAlign::Center);
-        };
-        const auto scrollBar=[&](std::size_t total,std::size_t shown,std::size_t offset,float top,float track){
-            if(total<=shown)return;
-            const float thumb=std::max(12.f,track*static_cast<float>(shown)/static_cast<float>(total));
-            c.Rounded({w-11,top+static_cast<float>(offset)/(total-shown)*(track-thumb),2,thumb},1,0xffffff,.26f*alpha);
-        };
-        if(clipboard){
-            constexpr auto rows=ClipboardRows;
-            const auto lockedCount=tools->LockedCount();
-            constexpr float top=35,rowHeight=24;
-            if(tools->history.empty())empty(view.english?L"No clipboard history":L"还没有剪贴板记录",
-                view.english?L"Text, images and files appear here":L"复制的文字、图片和文件会显示在这里");
-            c.PushClip({14,32,w-28,h-62});
-            for(const auto& cell:motion.cells){
-                const auto index=cell.index;
-                const auto r=cell.bounds;const float x=r.x,y=r.y;
-                const int action=ClipboardItemFirst+static_cast<int>(index);
-                const bool held=toolInteraction.Dragging()&&collection.items[index].id==toolPrimary;
-                if(held)c.Rounded(r,5,0x1c1c1e,.96f*alpha);
-                else if(hoverHit==action)c.Rounded(r,5,0xffffff,.055f*alpha);
-                const auto& entry=*tools->history[index];
-                if(!held&&index==lockedCount&&lockedCount>0)c.Line(x+3,y-1,x+r.width-3,y-1,0xffffff,.24f*alpha,1);
-                const bool copied=copiedHit==action;
-                if(copied){c.Line(x+7,y+11,x+10,y+14,Green,alpha,1.4f);c.Line(x+10,y+14,x+16,y+6,Green,alpha,1.4f);}
-                else if(entry.kind==IslandClip::Kind::Image&&entry.thumbnail){
-                    const auto& icon=entry.thumbnail;const float fit=std::min(19.f/icon->width,19.f/icon->height);
-                    c.ImageBitmap(icon,{x+4+(19-icon->width*fit)/2,y+1+(19-icon->height*fit)/2,icon->width*fit,icon->height*fit},alpha);
-                }else if(entry.kind==IslandClip::Kind::Files){
-                    c.Rounded({x+5,y+5,16,13},2,0xffffff,.75f*alpha);
-                    c.Line(x+7,y+3,x+12,y+3,0xffffff,.75f*alpha,2);
-                }else{
-                    c.ImageResource(6211,{x+7,y+3,13,16});
-                }
-                auto label=copied?(view.english?L"Copied":L"已拷贝"):IslandClipLabel(entry,view.english);
-                for(auto& character:label)if(character==L'\r'||character==L'\n'||character==L'\t')character=L' ';
-                c.Text(FitWeightedText(c,label,r.width-118,11.5f,WidgetTextWeight::Normal),{x+27,y,r.width-118,22},11.5f,
-                    copied?Green:0xffffff,(copied?1.f:.88f)*alpha,WidgetTextWeight::Normal);
-                addHit(r,action,entry.id);
-                if(!held){
-                    const auto button=[&](float right,int base,bool enabled){
-                        const WidgetRect bounds{x+r.width-right,y+1,22,20};
-                        const int hit=base+static_cast<int>(index);
-                        const float opacity=(enabled?(hoverHit==hit?1.f:.70f):.24f)*alpha;
-                        const float cx=bounds.x+11,cy=bounds.y+10;
-                        if(hoverHit==hit&&enabled)c.Rounded(bounds,4,0xffffff,.13f*alpha);
-                        if(base==ClipboardLockFirst){
-                            const auto color=entry.locked?0xf3ce86:0xffffff;
-                            const float dx=entry.locked?0.f:5.f;
-                            c.Line(cx-3+dx,cy-2,cx-3+dx,cy-5,color,opacity,1.3f);
-                            c.Line(cx-3+dx,cy-5,cx+3+dx,cy-5,color,opacity,1.3f);
-                            c.Line(cx+3+dx,cy-5,cx+3+dx,cy-2,color,opacity,1.3f);
-                            c.Rounded({cx-5,cy-2,10,8},2,color,opacity);
-                        }else if(base==ClipboardDeleteFirst)DrawToolDelete(bounds,hit,enabled?alpha:alpha*.35f);
-                        else{
-                            const float dir=base==ClipboardUpFirst?-1.f:1.f;
-                            c.Line(cx-4,cy-2*dir,cx,cy+2*dir,0xffffff,opacity,1.4f);
-                            c.Line(cx,cy+2*dir,cx+4,cy-2*dir,0xffffff,opacity,1.4f);
-                        }
-                        addHit(bounds,enabled?hit:DisabledToolHit,entry.id);
-                    };
-                    button(90,ClipboardLockFirst,true);
-                    button(68,ClipboardUpFirst,index>0&&tools->CanMoveClip(index,index-1));
-                    button(46,ClipboardDownFirst,tools->CanMoveClip(index,index+1));
-                    button(24,ClipboardDeleteFirst,!entry.locked);
-                }
+        const auto lockedCount=tools->LockedCount();
+        if(tools->history.empty()){
+            c.Text(view.english?L"No clipboard history":L"还没有剪贴板记录",{20,82,w-40,22},12,0xffffff,.76f*alpha,WidgetTextWeight::Medium,WidgetTextAlign::Center);
+            c.Text(view.english?L"Text, images and files appear here":L"复制的文字、图片和文件会显示在这里",
+                {20,108,w-40,18},10.5f,0xffffff,.38f*alpha,WidgetTextWeight::Normal,WidgetTextAlign::Center);
+        }
+        c.PushClip({14,32,w-28,h-62});
+        for(const auto& cell:motion.cells){
+            const auto index=cell.index;
+            const auto r=cell.bounds;const float x=r.x,y=r.y;
+            const int action=ClipboardItemFirst+static_cast<int>(index);
+            const bool held=toolInteraction.Dragging()&&collection.items[index].id==toolPrimary;
+            if(held)c.Rounded(r,5,0x1c1c1e,.96f*alpha);
+            else if(hoverHit==action)c.Rounded(r,5,0xffffff,.055f*alpha);
+            const auto& entry=*tools->history[index];
+            if(!held&&index==lockedCount&&lockedCount>0)c.Line(x+3,y-1,x+r.width-3,y-1,0xffffff,.24f*alpha,1);
+            const bool copied=copiedHit==action;
+            if(copied){c.Line(x+7,y+11,x+10,y+14,Green,alpha,1.4f);c.Line(x+10,y+14,x+16,y+6,Green,alpha,1.4f);}
+            else if(entry.kind==IslandClip::Kind::Image&&entry.thumbnail){
+                const auto& icon=entry.thumbnail;const float fit=std::min(19.f/icon->width,19.f/icon->height);
+                c.ImageBitmap(icon,{x+4+(19-icon->width*fit)/2,y+1+(19-icon->height*fit)/2,icon->width*fit,icon->height*fit},alpha);
+            }else if(entry.kind==IslandClip::Kind::Files){
+                c.Rounded({x+5,y+5,16,13},2,0xffffff,.75f*alpha);
+                c.Line(x+7,y+3,x+12,y+3,0xffffff,.75f*alpha,2);
+            }else{
+                c.ImageResource(6211,{x+7,y+3,13,16});
             }
-            c.PopClip();
-            scrollBar(tools->history.size(),rows,clipboardOffset,top,rows*rowHeight-3);
-            const bool full=tools->ClipboardFull()||lockedCount>=tools->clipboardLimit;
-            const auto status=full?(view.english?L"History full · unlock items":L"容量不足 · 请解锁记录"):
-                (view.english?L"Clipboard history":L"剪贴板历史");
-            c.Text(status,{18,h-22,w-90,16},9,0xffffff,(full?.75f:.36f)*alpha);
-        }else{
-            c.PushClip({14,32,w-28,h-62});
-            for(const auto& motionCell:motion.cells){
-                const auto index=motionCell.index;const int action=3100+static_cast<int>(index);
-                const auto r=motionCell.bounds;const float x=r.x,y=r.y,cell=r.width+4;
-                const bool tileHovered=hoverHit==action||hoverHit==3200+static_cast<int>(index);
-                float reveal=1;
-                const auto arrival=std::find(arrivingFiles.begin(),arrivingFiles.end(),tools->files[index]);
-                if(fileArrivalAt>=0&&arrival!=arrivingFiles.end()){
-                    const float t=std::clamp(static_cast<float>((Seconds()-fileArrivalAt-static_cast<float>(arrival-arrivingFiles.begin())*.025)/.28),0.f,1.f);
-                    reveal=1-std::pow(1-t,3.f);
-                }
-                const float dy=(1-reveal)*14,ink=alpha*reveal*(fileDragOver?.23f:1.f);
-                if(tileHovered&&!motionCell.floating)c.Rounded(r,7,0xffffff,.055f*alpha);
-                const auto icon=fileIcons.Find(tools->files[index]);
-                const float side=40*(.8f+.2f*reveal)*motionCell.scale;
-                if(icon)c.ImageBitmap(icon,{x+(cell-side-4)/2,y+11+dy+(40-side)/2-motionCell.lift,side,side},ink);
-                else{c.Rounded({x+(cell-30)/2,y+13+dy-motionCell.lift,26,33},3,0xcbd3e2,.85f*ink);}
-                const auto label=std::filesystem::path(tools->files[index]).filename().wstring();
-                c.Text(FitWeightedText(c,label,cell-8,10.5f,WidgetTextWeight::Normal),{x+2,y+62+dy,cell-8,20},10.5f,0xffffff,.9f*ink,
-                    WidgetTextWeight::Normal,WidgetTextAlign::Center);
-                if(tileHovered&&!motionCell.floating){
-                    const float cx=x+cell-14;
-                    c.Line(cx-2,y+4,cx+2,y+8,0xffffff,.64f*alpha,1);c.Line(cx+2,y+4,cx-2,y+8,0xffffff,.64f*alpha,1);
-                }
-                addHit(r,action);
-                if(!toolInteraction.Dragging())addHit({x+r.width-20,y-2,20,18},3200+static_cast<int>(index));
-            }
-            c.PopClip();
-            scrollBar(tools->files.size(),columns,fileOffset,43,80);
-            if(fileDragOver||tools->files.empty()){
-                c.DashedRounded({14.5f,35.5f,w-29,h-68},12,0xffffff,(fileDragOver?.66f:.28f)*alpha,1.2f);
-                c.ImageResource(6212,{w/2-13,59,26,26});
-                c.Text(view.english?L"Release to stage files":L"松开即可暂存",{24,96,w-48,21},12,0xffffff,.94f*alpha,WidgetTextWeight::Medium,WidgetTextAlign::Center);
-            }else if(stagedCount){
-                c.Text(view.english?L"Files ready":L"已暂存 "+std::to_wstring(stagedCount)+L" 个文件",{18,137,w-36,17},10,Green,.85f*alpha,WidgetTextWeight::Normal,WidgetTextAlign::Center);
-            }
-            if(!tools->files.empty()){
-                c.Text(copiedHit==204?(view.english?L"Copied":L"已拷贝"):(view.english?L"Copy all":L"复制全部"),
-                    {18,h-22,w-90,16},9,copiedHit==204?Green:0xffffff,(copiedHit==204?1.f:.48f)*alpha);
-                toolHits.push_back({{14,h-26,84,24},204,{}});
+            auto label=copied?(view.english?L"Copied":L"已拷贝"):IslandClipLabel(entry,view.english);
+            for(auto& character:label)if(character==L'\r'||character==L'\n'||character==L'\t')character=L' ';
+            c.Text(FitWeightedText(c,label,r.width-118,11.5f,WidgetTextWeight::Normal),{x+27,y,r.width-118,22},11.5f,
+                copied?Green:0xffffff,(copied?1.f:.88f)*alpha,WidgetTextWeight::Normal);
+            addHit(r,action,entry.id);
+            if(!held){
+                const auto button=[&](float right,int base,bool enabled){
+                    const WidgetRect bounds{x+r.width-right,y+1,22,20};
+                    const int hit=base+static_cast<int>(index);
+                    const float opacity=(enabled?(hoverHit==hit?1.f:.70f):.24f)*alpha;
+                    const float cx=bounds.x+11,cy=bounds.y+10;
+                    if(hoverHit==hit&&enabled)c.Rounded(bounds,4,0xffffff,.13f*alpha);
+                    if(base==ClipboardLockFirst){
+                        const auto color=entry.locked?0xf3ce86:0xffffff;
+                        const float dx=entry.locked?0.f:5.f;
+                        c.Line(cx-3+dx,cy-2,cx-3+dx,cy-5,color,opacity,1.3f);
+                        c.Line(cx-3+dx,cy-5,cx+3+dx,cy-5,color,opacity,1.3f);
+                        c.Line(cx+3+dx,cy-5,cx+3+dx,cy-2,color,opacity,1.3f);
+                        c.Rounded({cx-5,cy-2,10,8},2,color,opacity);
+                    }else if(base==ClipboardDeleteFirst)DrawToolDelete(bounds,hit,enabled?alpha:alpha*.35f);
+                    else{
+                        const float dir=base==ClipboardUpFirst?-1.f:1.f;
+                        c.Line(cx-4,cy-2*dir,cx,cy+2*dir,0xffffff,opacity,1.4f);
+                        c.Line(cx,cy+2*dir,cx+4,cy-2*dir,0xffffff,opacity,1.4f);
+                    }
+                    addHit(bounds,enabled?hit:DisabledToolHit,entry.id);
+                };
+                button(90,ClipboardLockFirst,true);
+                button(68,ClipboardUpFirst,index>0&&tools->CanMoveClip(index,index-1));
+                button(46,ClipboardDownFirst,tools->CanMoveClip(index,index+1));
+                button(24,ClipboardDeleteFirst,!entry.locked);
             }
         }
-        const bool canClear=!clipboard||tools->LockedCount()<tools->history.size();
-        const int clear=canClear?(clipboard?202:203):DisabledToolHit;
+        c.PopClip();
+        if(scrollLimit){
+            constexpr float rows=static_cast<float>(ClipboardRows),track=rows*24.f-3;
+            const float thumb=std::max(12.f,track*rows/static_cast<float>(tools->history.size()));
+            const float y=35+static_cast<float>(clipboardOffset)/static_cast<float>(scrollLimit)*(track-thumb);
+            c.Rounded({w-11,y,2,thumb},1,0xffffff,.26f*alpha);
+        }
+        const bool full=tools->ClipboardFull()||lockedCount>=tools->clipboardLimit;
+        const auto status=full?(view.english?L"History full · unlock items":L"容量不足 · 请解锁记录"):
+            (view.english?L"Clipboard history":L"剪贴板历史");
+        c.Text(status,{18,h-22,w-90,16},9,0xffffff,(full?.75f:.36f)*alpha);
+        const bool canClear=lockedCount<tools->history.size();
+        const int clear=canClear?202:DisabledToolHit;
         c.Text(view.english?L"Clear":L"清除",{w-61,h-23,39,18},10,0xffffff,(canClear?(hoverHit==clear?.9f:.48f):.25f)*alpha,WidgetTextWeight::Normal,WidgetTextAlign::Right);
         toolHits.push_back({{w-66,h-27,50,24},clear,{}});
         for(auto& hit:toolHits)hit.rect.x+=viewSlide;
@@ -2539,7 +2441,6 @@ struct IslandWindow::Impl {
         std::vector<IslandPage> pages;
         pages.push_back(IslandPage::Music);
         if(tools->clipboardEnabled)pages.push_back(IslandPage::Clipboard);
-        if(tools->stashEnabled)pages.push_back(IslandPage::Files);
         if (!reminders.empty()) pages.push_back(IslandPage::Reminder);
         return pages;
     }
@@ -2601,7 +2502,7 @@ struct IslandWindow::Impl {
                    .45f * alpha);
     }
     void SetPage(IslandPage next, int direction = 0) {
-        if((next==IslandPage::Clipboard&&!tools->clipboardEnabled)||(next==IslandPage::Files&&!tools->stashEnabled))next=IslandPage::Music;
+        if(next==IslandPage::Clipboard&&!tools->clipboardEnabled)next=IslandPage::Music;
         if (next == page) return;
         CancelMediaPress();
         CancelToolDrag();
@@ -2633,14 +2534,10 @@ struct IslandWindow::Impl {
         const float scale=96.f/static_cast<float>(CanvasDpi());
         const bool overToolContents=Inside({14,35,width.x-28,height.x-65},local.x*scale,local.y*scale);
         if(expanded&&ToolPage()&&!horizontal&&(overToolContents||toolInteraction.Dragging())){
-            const bool files=page==IslandPage::Files;
-            auto& offset=files?fileOffset:clipboardOffset;
-            const auto size=files?tools->files.size():tools->history.size();
-            const auto shown=files?FileColumns(width.target):ClipboardRows;
-            const auto limit=size>shown?size-shown:0;
+            const auto limit=ClipboardScrollLimit();
             if(limit||toolInteraction.Dragging()){
-                if(delta<0)offset=std::min(limit,offset+1);
-                else if(delta>0&&offset)--offset;
+                if(delta<0)clipboardOffset=std::min(limit,clipboardOffset+1);
+                else if(delta>0&&clipboardOffset)--clipboardOffset;
                 hoverHit=-1;
                 if(!toolInteraction.Dragging())toolMotion.Reset();
                 PreviewToolDrag();
@@ -2814,7 +2711,7 @@ struct IslandWindow::Impl {
             }
             break;
         case IslandPage::Reminder: ReminderPage(w, h, content); break;
-        case IslandPage::Clipboard: case IslandPage::Files: ToolsView(w,h,content); break;
+        case IslandPage::Clipboard: ToolsView(w,h,content); break;
         }
         canvas->Offset(0, 0);
         canvas->PopClip();
@@ -2885,7 +2782,6 @@ struct IslandWindow::Impl {
         if (hwnd) {
             if (popupChanged) ReconcileAutoPopup();
             window_layer::ConfigureIsland(hwnd,AboveApplications(),transientLayer || display.hideFullscreen);
-            SyncFileIcons();
             CheckForeground();Animate();return true;
         }
         WNDCLASSEXW wc{sizeof(wc)};
@@ -2905,11 +2801,8 @@ struct IslandWindow::Impl {
         if (!hwnd) return false;
         if(!window_layer::Register(hwnd,window_layer::Kind::Island,nullptr,display.topmost,display.hideFullscreen)){Stop();return false;}
         lastClipboardSequence=GetClipboardSequenceNumber();
-        fileIconTarget=hwnd;
-        compactData.files=static_cast<unsigned>(tools->files.size());
         dpi = GetDpiForWindow(hwnd);
         if (!dpi) dpi = 96;
-        SyncFileIcons();
         canvas = std::make_unique<WidgetCanvas>();
         RefreshTools(false);
         if (!display.topmost) SetPropW(hwnd, lume::window_ids::DesktopWidgetProp, reinterpret_cast<HANDLE>(1));
@@ -2976,7 +2869,6 @@ struct IslandWindow::Impl {
             GetTickCount64()-performanceSample->monotonicMillis<1200) return false;
         const auto before=compactData;
         compactData.Refresh(use.power,use.disk);
-        compactData.files=static_cast<unsigned>(tools->files.size());
         const auto& time=compactData.time;
         bool changed=SyncDate();
         const bool minute=time.wHour!=before.time.wHour || time.wMinute!=before.time.wMinute;
@@ -2985,7 +2877,6 @@ struct IslandWindow::Impl {
         if (use.power && (compactData.battery!=before.battery || compactData.plugged!=before.plugged ||
             compactData.charging!=before.charging || compactData.hasBattery!=before.hasBattery)) changed=true;
         if (use.disk && compactData.disk!=before.disk) changed=true;
-        if (compactData.files!=before.files) changed=true;
         if (ClockFlipShown()) TickClockFlip();
         if (!use.performance.Any()) return changed;
 
@@ -3010,14 +2901,9 @@ struct IslandWindow::Impl {
     void Stop() {
         CancelMediaPress();
         CancelToolDrag();toolMotion.Reset();toolMotionAt=0;
-        if(hwnd)RemovePropW(hwnd,lume::window_ids::FileDropProp);
-        fileDrop.Detach();
-        fileDropAttached=false;
-        draggingFile=false;
-        fileDragOver=false;fileArrivalAt=-1;arrivingFiles.clear();stagedCount=0;clipboardRetries=0;
+        clipboardRetries=0;
         copyFeedback=false;copiedHit=-1;
         automaticActiveUntil=0;quietClipboardSequence=0;
-        fileIconTarget=nullptr;fileIcons.Stop();
         ClearNotifications();
         notificationDetail = false;
         notificationScroll = notificationContentHeight = 0;
@@ -3095,7 +2981,6 @@ struct IslandWindow::Impl {
             const float ratio=static_cast<float>(oldDpi)/nextDpi;
             width.x*=ratio;width.v*=ratio;height.x*=ratio;height.v*=ratio;
             trajectory.clear();
-            SyncFileIcons();
         }
         if (next) {
             SyncDate();  // A tucked island may have slept through midnight.
@@ -3151,14 +3036,6 @@ struct IslandWindow::Impl {
         if(dynamic_island::MorphShapeDistance(x,y,drawnWidth,drawnHeight,Radius(),shape.x,ShapeScale(drawnHeight))>0)return -1;
         if(copyFeedback)return 299;
         if (notice && !expanded) return 400;
-        if(!expanded && !PlayingCompact()){
-            if(display.compactWidgetsOnly&&HasCompactWidgets()&&
-               (display.leftWidget==dynamic_island::CompactWidget::None||
-                display.rightWidget==dynamic_island::CompactWidget::None))
-                return display.leftWidget==dynamic_island::CompactWidget::None?601:600;
-            if(display.leftWidget!=dynamic_island::CompactWidget::None&&x<120)return 600;
-            if(display.rightWidget!=dynamic_island::CompactWidget::None&&x>width.x-120)return 601;
-        }
         if (notificationDetail) {
             if (Expansion() < .9f) return 412;
             if (y >= 18 && y < 44 && x >= width.x - 42 && x < width.x - 16) return 410;
@@ -3167,9 +3044,7 @@ struct IslandWindow::Impl {
         if (!expanded || Expansion() < .9f) return 0;
         if(y>=2&&y<29){
             if(x>=12&&x<40)return 150;
-            float next=40;
-            if(tools->clipboardEnabled){if(x>=next&&x<next+28)return 151;next+=28;}
-            if(tools->stashEnabled&&x>=next&&x<next+28)return 152;
+            if(tools->clipboardEnabled&&x>=40&&x<68)return 151;
         }
         if (page == IslandPage::Reminder) {
             if (y >= 54 && y < 78 && x >= width.x - 76) return 540;
@@ -3209,9 +3084,8 @@ struct IslandWindow::Impl {
     void RefreshTools(bool repaint=true) {
         CancelMediaPress();
         CancelToolDrag();toolMotion.Reset();pressed=hoverHit=-1;
-        compactData.files=tools->stashEnabled?static_cast<unsigned>(tools->files.size()):0;
-        clipboardOffset=std::min(clipboardOffset,tools->history.size()>ClipboardRows?tools->history.size()-ClipboardRows:0);
-        if((page==IslandPage::Clipboard&&!tools->clipboardEnabled)||(page==IslandPage::Files&&!tools->stashEnabled)){
+        clipboardOffset=std::min(clipboardOffset,ClipboardScrollLimit());
+        if(ToolPage()&&!tools->clipboardEnabled){
             page=IslandPage::Music;homeSelectedExplicitly=false;pageFade.Snap(1);SyncPerformance();
         }
         if(!hwnd)return;
@@ -3225,73 +3099,7 @@ struct IslandWindow::Impl {
             KillTimer(hwnd,ClipboardRetryTimer);clipboardRetries=0;
             copyFeedback=false;copiedHit=-1;KillTimer(hwnd,CopyFeedbackTimer);SyncNoticeLayer();
         }
-        DragAcceptFiles(hwnd,tools->stashEnabled?TRUE:FALSE);
-        // While the tray is on, icons dragged out of the organizer are taken too.
-        if(tools->stashEnabled)SetPropW(hwnd,lume::window_ids::FileDropProp,reinterpret_cast<HANDLE>(1));
-        else RemovePropW(hwnd,lume::window_ids::FileDropProp);
-        if(!tools->stashEnabled){
-            fileDrop.Detach();fileDropAttached=false;fileDragOver=false;fileDragCount=0;
-        }else if(!fileDropAttached){
-            fileDropAttached=fileDrop.Attach(hwnd,[this](const OrganizerDropFeedback& feedback){
-                if(feedback.phase==OrganizerDropFeedback::Phase::Leave){
-                    fileDragOver=false;fileDragCount=0;Hover(false);if(hwnd&&!animating)Place();return;
-                }
-                if(!tools->stashEnabled||!feedback.supported||draggingFile||suppressed||window_layer::Suppressed(hwnd))return;
-                Hover(true);const bool changed=!fileDragOver;
-                fileDragOver=true;fileDragCount=static_cast<unsigned>(feedback.count);OpenFileTray();
-                if(changed)Animate();
-            },[this](const std::vector<std::string>& paths,POINT){
-                std::vector<std::wstring> wide;wide.reserve(std::min<std::size_t>(paths.size(),64));
-                for(std::size_t i=0;i<paths.size()&&i<64;++i)wide.push_back(text::Wide(paths[i]));
-                return StageFiles(wide);
-            });
-        }
-        SyncFileIcons();
         if(repaint){Activity();Animate();}
-    }
-    void SyncFileIcons() {
-        if(!fileIconTarget.load())return;
-        fileIcons.SetPaths(tools->files,[this]{
-            if(const auto target=fileIconTarget.load())PostMessageW(target,FileIconMessage,0,0);
-        },OrganizerIconPixelsForDpi(CanvasDpi()));
-    }
-    void OpenFileTray() {
-        if(!tools->stashEnabled)return;
-        if(copyFeedback){copyFeedback=false;KillTimer(hwnd,CopyFeedbackTimer);SyncNoticeLayer();}
-        if(notice&&notice->transient)ClearNotifications();
-        if(!expanded)Expand(true);
-        SetPage(IslandPage::Files);
-    }
-    bool StageFiles(const std::vector<std::wstring>& paths) {
-        if(!tools->stashEnabled||!hwnd||suppressed||window_layer::Suppressed(hwnd))return false;
-        bool accepted=false;
-        arrivingFiles.clear();
-        for(const auto& path:paths){
-            if(path.empty()||path.size()>32760||GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES)continue;
-            const auto found=std::find_if(tools->files.begin(),tools->files.end(),[&](const auto& held){
-                return CompareStringOrdinal(held.c_str(),-1,path.c_str(),-1,TRUE)==CSTR_EQUAL;
-            });
-            if(found==tools->files.end()){
-                if(tools->files.size()>=32)continue;
-                tools->files.push_back(path);
-                arrivingFiles.push_back(path);
-            }
-            accepted=true;
-        }
-        if(!accepted)return false;
-        compactData.files=static_cast<unsigned>(tools->files.size());fileOffset=0;
-        if(!arrivingFiles.empty()){
-            const auto columns=FileColumns(ToolPanelWidth());
-            fileOffset=tools->files.size()>columns?tools->files.size()-columns:0;
-        }
-        fileDragOver=false;fileDragCount=0;stagedCount=static_cast<unsigned>(arrivingFiles.size());
-        fileArrivalAt=stagedCount && Animations()?Seconds():-1;
-        if(fileArrivalAt>=0)SetTimer(hwnd,ToolMotionTimer,16,nullptr);
-        if(stagedCount){
-            SetTimer(hwnd,StageFeedbackTimer,1800,nullptr);
-            SyncFileIcons();NotifyTools();
-        }
-        copiedHit=-1;OpenFileTray();Activity();Animate();return true;
     }
     void ShowCopyFeedback(int hit=-1) {
         if(!hwnd||suppressed||window_layer::Suppressed(hwnd))return;
@@ -3307,24 +3115,11 @@ struct IslandWindow::Impl {
         else AutomaticActivity(CopyFeedbackDurationMs,false);
         Animate();
     }
-    void NotifyTools(bool save=true,DWORD clipboardSequence=0){
+    void NotifyTools(DWORD clipboardSequence=0){
         CancelMediaPress();
         CancelToolDrag();pressed=-1;
-        if(save)tools->Changed();
         for(const auto other:instances)if(other!=this&&other->tools==tools&&other->hwnd)
-            PostMessageW(other->hwnd,ToolsChangedMessage,!save,static_cast<LPARAM>(clipboardSequence));
-    }
-    void RemoveStaged(std::size_t index){
-        if(index>=tools->files.size())return;
-        tools->files.erase(tools->files.begin()+static_cast<std::ptrdiff_t>(index));
-        compactData.files=static_cast<unsigned>(tools->files.size());copiedHit=-1;stagedCount=0;
-        SyncFileIcons();NotifyTools();Activity();Animate();
-    }
-    void OpenStaged(std::size_t index){
-        if(index>=tools->files.size())return;
-        const auto path=tools->files[index];
-        if(GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES){RemoveStaged(index);return;}
-        if(tools->openFile)tools->openFile(path);else OpenOrganizerTarget(path);
+            PostMessageW(other->hwnd,ToolsChangedMessage,0,static_cast<LPARAM>(clipboardSequence));
     }
     void CaptureClipboardText() {
         if(!tools->clipboardEnabled||!clipboardListening||!hwnd)return;
@@ -3344,59 +3139,26 @@ struct IslandWindow::Impl {
             tools->recordedSequence=sequence;
             const auto first=tools->LockedCount();
             clipboardOffset=first<ClipboardRows?0:first-ClipboardRows+1;
-            NotifyTools(false,sequence);
+            NotifyTools(sequence);
             // 新记录出现在置顶组之后，无需等待重排动画。
             if(page==IslandPage::Clipboard)toolMotion.Reset();
         }
         copiedHit=-1;
         const bool previousSequence = quietClipboardSequence && sequence == quietClipboardSequence;
-        if(!wasFull&&tools->ClipboardFull())NotifyTools(false,sequence);
+        if(!wasFull&&tools->ClipboardFull())NotifyTools(sequence);
         if(display.autoPopupEnabled&&!previousSequence&&!expanded&&supported&&!tools->ClipboardFull()&&!notice&&NotificationsAllowed())ShowCopyFeedback();
         if(visible&&expanded&&page==IslandPage::Clipboard&&!animating)Place();
     }
-    void CopyEntry(const IslandClip& clip,int hit=-1){
+    void CopyEntry(const IslandClip& clip,int hit){
         if(!WriteIslandClipboard(hwnd,clip))return;
         selfCopySequence=tools->selfCopySequence=GetClipboardSequenceNumber();
         const auto copiedId=clip.id;
-        if(copiedId && tools->MarkUsed(copiedId)) {
-            NotifyTools(false,selfCopySequence);
+        if(tools->MarkUsed(copiedId)) {
+            NotifyTools(selfCopySequence);
             FollowClip(copiedId);
             hit=ClipboardItemFirst+static_cast<int>(tools->ClipIndex(copiedId));
         }
         ShowCopyFeedback(hit);
-    }
-    void CopyFiles(const std::vector<std::wstring>& chosen,int hit=-1,DWORD effect=DROPEFFECT_COPY){
-        IslandClip clip;clip.kind=IslandClip::Kind::Files;clip.files=chosen;clip.effect=effect;CopyEntry(clip,hit);
-    }
-    void StagedMenu(std::size_t index,POINT point){
-        if(index>=tools->files.size())return;
-        const std::vector<LumeWidgetMenu::Action> actions{
-            {view.english?L"Open":L"打开",1,true},
-            {view.english?L"Copy":L"复制",2,true},
-            {view.english?L"Cut":L"剪切",3,true},
-            {view.english?L"Remove from tray":L"移出暂存",4,true}};
-        menuOpen=true;KillTimer(hwnd,CollapseTimer);
-        const auto chosen=LumeWidgetMenu::ShowItems(hwnd,point,actions,true);
-        menuOpen=false;
-        if(index>=tools->files.size())return;
-        if(chosen==1)OpenStaged(index);
-        else if(chosen==2||chosen==3)CopyFiles({tools->files[index]},3100+static_cast<int>(index),chosen==3?DROPEFFECT_MOVE:DROPEFFECT_COPY);
-        else if(chosen==4)RemoveStaged(index);
-    }
-    void FileMenu() {
-        if(!tools->stashEnabled)return;
-        POINT at{};GetCursorPos(&at);
-        std::vector<LumeWidgetMenu::Action> actions;
-        actions.push_back({view.english?L"Copy all files":L"复制全部暂存文件",1,!tools->files.empty()});
-        actions.push_back({view.english?L"Clear file tray":L"清空暂存（不删除文件）",2,!tools->files.empty()});
-        for(std::size_t i=0;i<tools->files.size();++i)actions.push_back({std::filesystem::path(tools->files[i]).filename().wstring(),static_cast<UINT>(100+i),true});
-        if(tools->files.empty())actions.push_back({view.english?L"Drop files onto the island":L"将文件拖到灵动岛即可暂存",0,false});
-        menuOpen=true;const auto command=LumeWidgetMenu::ShowItems(hwnd,at,actions);menuOpen=false;
-        if(command==2){tools->files.clear();compactData.files=0;stagedCount=0;SyncFileIcons();NotifyTools();Activity();if(page==IslandPage::Files)Place();else Animate();return;}
-        std::vector<std::wstring> chosen;
-        if(command==1)chosen=tools->files;
-        else if(command>=100&&command<100+tools->files.size())chosen.push_back(tools->files[command-100]);
-        CopyFiles(chosen);
     }
     void Click(int hit) {
         if(hit==VinylAreaHit)return;
@@ -3406,12 +3168,8 @@ struct IslandWindow::Impl {
         }
         if(hit==150){SetPage(IslandPage::Music);return;}
         if(hit==151){SetPage(IslandPage::Clipboard);return;}
-        if(hit==152){SetPage(IslandPage::Files);return;}
         if(hit==DisabledToolHit)return;
-        if(hit==202){if(tools->ClearUnlocked()){clipboardOffset=0;copiedHit=-1;NotifyTools(false);Place();}return;}
-        if(hit==203){tools->files.clear();fileOffset=0;compactData.files=0;stagedCount=0;SyncFileIcons();NotifyTools();Place();return;}
-        if(hit==204){CopyFiles(tools->files,hit);return;}
-        if(hit>=3200&&hit<3232){RemoveStaged(static_cast<std::size_t>(hit-3200));return;}
+        if(hit==202){if(tools->ClearUnlocked()){clipboardOffset=0;copiedHit=-1;NotifyTools();Place();}return;}
         if(ClipboardAction(hit,ClipboardItemFirst)||ClipboardAction(hit,ClipboardDeleteFirst)||
             ClipboardAction(hit,ClipboardLockFirst)||ClipboardAction(hit,ClipboardUpFirst)||ClipboardAction(hit,ClipboardDownFirst)){
             const auto id=ClipForHit(hit);
@@ -3423,12 +3181,7 @@ struct IslandWindow::Impl {
             else if(ClipboardAction(hit,ClipboardDeleteFirst))changed=tools->RemoveClip(id);
             else if(ClipboardAction(hit,ClipboardUpFirst))changed=index>0&&tools->MoveClip(index,index-1);
             else changed=tools->MoveClip(index,index+1);
-            if(changed){FollowClip(id);copiedHit=hoverHit=-1;NotifyTools(false);Activity();Place();}
-            return;
-        }
-        if(hit>=3100&&hit<3100+32){
-            const auto index=static_cast<std::size_t>(hit-3100);
-            OpenStaged(index);
+            if(changed){FollowClip(id);copiedHit=hoverHit=-1;NotifyTools();Activity();Place();}
             return;
         }
         if(hit>=WorkspaceEditFirst&&hit<WorkspaceEditFirst+7){
@@ -3454,15 +3207,6 @@ struct IslandWindow::Impl {
             const auto rows=todos.forDay?todos.forDay(today):std::vector<IslandTodo>{};
             const auto task=std::find_if(rows.begin(),rows.end(),[&](const auto& value){return value.id==id;});
             if(task!=rows.end()){const auto current=*task;todos.toggle(current);Place();}
-            return;
-        }
-        if(hit==600||hit==601){
-            using W=dynamic_island::CompactWidget;
-            const auto choice=hit==600?display.leftWidget:display.rightWidget;
-            if(choice==W::Files){FileMenu();return;}
-            // Readouts share the capsule's normal expand action. Opening a
-            // settings manager requires the explicit context-menu command.
-            Expand(!expanded);
             return;
         }
         if (hit == 400) {
@@ -3538,7 +3282,7 @@ struct IslandWindow::Impl {
             SetTimer(hwnd,HoverTimer,SnapIslandHoverDelay(display.hoverDelayMs),nullptr);
     }
     void Hover(bool inside) {
-        if(!inside&&(draggingFile||toolInteraction.Dragging()))return;
+        if(!inside&&toolInteraction.Dragging())return;
         if (inside == hovered) return;
         hovered = inside;
         if (inside) {
@@ -3585,17 +3329,6 @@ struct IslandWindow::Impl {
             if (message == WM_WINDOWPOSCHANGING) desktop_level::Changing(l);
         }
         switch (message) {
-        case WM_DROPFILES: {
-            const auto drop=reinterpret_cast<HDROP>(w);
-            std::vector<std::wstring> paths;
-            const UINT count=DragQueryFileW(drop,0xffffffff,nullptr,0);
-            for(UINT i=0;i<count&&i<64;++i){
-                const UINT length=DragQueryFileW(drop,i,nullptr,0);if(!length||length>32760)continue;
-                std::wstring path(length+1,L'\0');DragQueryFileW(drop,i,path.data(),length+1);path.resize(length);
-                paths.push_back(std::move(path));
-            }
-            DragFinish(drop);self->StageFiles(paths);return 0;
-        }
         case WM_CANCELMODE:
             if(self->PressedMedia()){
                 self->CancelMediaPress();
@@ -3618,15 +3351,12 @@ struct IslandWindow::Impl {
             if (!self->performanceTarget.load()) return 0;  // a late sample after shutdown
             if (self->RefreshReadouts() && !self->animating) self->Place();
             return 0;
-        case FileIconMessage:
-            if(self->fileIconTarget.load()&&self->visible&&self->expanded&&self->page==IslandPage::Files&&!self->animating)self->Place();
-            return 0;
         case ToolsChangedMessage: {
             self->copiedHit=-1;
             // Clipboard history is shared across displays. A refresh from a
             // peer must also respect the popup preference and quiet sequence.
-            const bool quietCopy=w&&(!self->display.autoPopupEnabled||
-                (self->quietClipboardSequence&&self->quietClipboardSequence==static_cast<DWORD>(l)));
+            const bool quietCopy=!self->display.autoPopupEnabled||
+                (self->quietClipboardSequence&&self->quietClipboardSequence==static_cast<DWORD>(l));
             self->RefreshTools(!quietCopy);
             if(quietCopy)self->Animate();
             return 0;
@@ -3656,19 +3386,10 @@ struct IslandWindow::Impl {
                 KillTimer(hwnd,CopyFeedbackTimer);self->copyFeedback=false;self->copiedHit=-1;self->SyncNoticeLayer();self->Animate();return 0;
             case ClipboardRetryTimer:
                 KillTimer(hwnd,ClipboardRetryTimer);self->CaptureClipboardText();return 0;
-            case ToolMotionTimer:
-                if(self->fileArrivalAt<0||Seconds()-self->fileArrivalAt>.42){
-                    KillTimer(hwnd,ToolMotionTimer);self->fileArrivalAt=-1;self->arrivingFiles.clear();
-                }
-                if(self->expanded&&self->page==IslandPage::Files&&!self->animating)self->Place();return 0;
-            case StageFeedbackTimer:
-                KillTimer(hwnd,StageFeedbackTimer);self->stagedCount=0;
-                if(self->expanded&&self->page==IslandPage::Files&&!self->animating)self->Place();return 0;
             case ToolReorderTimer:
                 if(self->toolInteraction.Dragging()&&(GetAsyncKeyState(VK_ESCAPE)&0x8000)){self->EndToolDrag(false);return 0;}
                 if(const int direction=self->ToolScrollDirection();direction&&Seconds()-self->toolScrollAt>=.16){
-                    auto& offset=self->page==IslandPage::Clipboard?self->clipboardOffset:self->fileOffset;
-                    if(direction<0)--offset;else ++offset;
+                    if(direction<0)--self->clipboardOffset;else ++self->clipboardOffset;
                     self->toolScrollAt=Seconds();self->PreviewToolDrag();
                 }
                 if(self->expanded&&self->ToolPage()&&!self->animating)self->Place();
@@ -3746,8 +3467,7 @@ struct IslandWindow::Impl {
                 return 0;
             }
             if((w&MK_LBUTTON)&&GetCapture()==hwnd&&
-               ((self->pressed>=ClipboardItemFirst&&self->pressed<ClipboardItemFirst+static_cast<int>(IslandClipboardMaxLimit))||
-                (self->pressed>=3100&&self->pressed<3132))&&
+               ClipboardAction(self->pressed,ClipboardItemFirst)&&
                (std::abs(GET_X_LPARAM(l)-self->pressPoint.x)>=GetSystemMetrics(SM_CXDRAG)||
                 std::abs(GET_Y_LPARAM(l)-self->pressPoint.y)>=GetSystemMetrics(SM_CYDRAG))){
                 if(!self->toolInteraction.Dragging())self->BeginToolDrag(l);
@@ -3755,21 +3475,15 @@ struct IslandWindow::Impl {
             if(self->toolInteraction.Dragging()){
                 if(!(w&MK_LBUTTON)){self->EndToolDrag(false);return 0;}
                 self->toolPointer=self->ToolPoint(l);
-                RECT client{};GetClientRect(hwnd,&client);
-                const POINT point{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
-                if(self->toolDragPage==IslandPage::Files&&!PtInRect(&client,point)){
-                    self->DragStagedOutside();return 0;
-                }
                 self->PreviewToolDrag();SetCursor(LoadCursorW(nullptr,IDC_SIZEALL));
                 if(!self->animating)self->Place();
                 return 0;
             }
             self->Hover(true);
             const auto hit = self->Hit(l);
-            SetCursor(LoadCursorW(nullptr,((hit>=1&&hit<=SeekHit)||hit==150||hit==151||hit==152||
+            SetCursor(LoadCursorW(nullptr,((hit>=1&&hit<=SeekHit)||hit==150||hit==151||
                 (hit==400&&self->notice&&(self->notice->update||self->notice->activate))||
-                hit==202||hit==203||hit==204||
-                (hit>=3100&&hit<3232)||(hit>=ClipboardItemFirst&&hit<ClipboardItemFirst+static_cast<int>(IslandClipboardMaxLimit))||
+                hit==202||ClipboardAction(hit,ClipboardItemFirst)||
                 ClipboardAction(hit,ClipboardDeleteFirst)||ClipboardAction(hit,ClipboardLockFirst)||
                 ClipboardAction(hit,ClipboardUpFirst)||ClipboardAction(hit,ClipboardDownFirst)||
                 (hit>=WorkspaceEditFirst&&hit<WorkspaceEditFirst+7))?IDC_HAND:IDC_ARROW));
@@ -3816,9 +3530,6 @@ struct IslandWindow::Impl {
             self->hoverHit = self->Hit(l);
             POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             ClientToScreen(hwnd, &point);
-            if(self->expanded&&self->page==IslandPage::Files&&self->hoverHit>=3100&&self->hoverHit<3132){
-                self->StagedMenu(static_cast<std::size_t>(self->hoverHit-3100),point);return 0;
-            }
             self->Menu(point,self->hoverHit==WorkspaceEditAction(dynamic_island::ExpandedWidget::Countdown));
             return 0;
         }
@@ -3827,7 +3538,6 @@ struct IslandWindow::Impl {
             self->InvalidateDisplayTiming();
             self->trajectory.clear();
             self->dpi = HIWORD(w);
-            self->SyncFileIcons();
             if(self->canvas)self->Animate();
             return 0;
         case WM_DISPLAYCHANGE:
@@ -3861,7 +3571,7 @@ IslandWindow::IslandWindow(HINSTANCE i, Act act, std::function<bool()> allow, Ed
 IslandWindow::~IslandWindow() = default;
 void IslandWindow::SetToolsData(std::shared_ptr<IslandToolsData> value){
     if(!value)return;
-    impl_->tools=std::move(value);impl_->clipboardOffset=impl_->fileOffset=0;
+    impl_->tools=std::move(value);impl_->clipboardOffset=0;
     impl_->RefreshTools();
     if(impl_->hwnd&&!impl_->animating)impl_->Place();
 }
@@ -3880,7 +3590,6 @@ void IslandWindow::SetMonitor(const IslandMonitor& monitor) {
     SetWindowPos(impl_->hwnd,nullptr,monitor.work.left+(monitor.work.right-monitor.work.left-(current.right-current.left))/2,
         monitor.work.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     impl_->dpi=GetDpiForWindow(impl_->hwnd);if(!impl_->dpi)impl_->dpi=96;
-    impl_->SyncFileIcons();
     impl_->CheckForeground();impl_->Activity();impl_->Place();impl_->Animate();
 }
 void IslandWindow::Stop() { impl_->Stop(); }
@@ -4033,7 +3742,6 @@ IslandPreviewFrame IslandWindow::Preview(const IslandDisplay& display,bool expan
     else impl_->SyncPerformance();
     const auto use=ReadoutsFor(display,expanded);
     p.compactData.Refresh(use.power,use.disk);
-    p.compactData.files=static_cast<unsigned>(impl_->tools->files.size());
     if(p.weather.available!=impl_->weather.available||p.weather.failed!=impl_->weather.failed||
        p.weather.temperature!=impl_->weather.temperature||p.weather.condition!=impl_->weather.condition)
         p.desktopCards.InvalidateWeather();
@@ -4087,11 +3795,13 @@ IslandPreviewFrame IslandWindow::Preview(const IslandDisplay& display,bool expan
 void IslandWindow::ReleasePreview(){impl_->preview.reset();impl_->SyncPerformance();}
 std::wstring IslandWindow::CompactReadings(){
     auto& data=impl_->preview?impl_->preview->compactData:impl_->compactData;
-    data.Refresh(true,true);data.files=static_cast<unsigned>(impl_->tools->files.size());
+    data.Refresh(true,true);
     const auto sample=impl_->performance.Latest();
     auto rows=nlohmann::json::array();
     for(int i=1;i<static_cast<int>(dynamic_island::CompactWidget::Count);++i){
-        const auto value=ReadCompact(static_cast<dynamic_island::CompactWidget>(i),data,impl_->weather,sample,impl_->view.english);
+        const auto widget=static_cast<dynamic_island::CompactWidget>(i);
+        if(!dynamic_island::SelectableCompactWidget(widget))continue;
+        const auto value=ReadCompact(widget,data,impl_->weather,sample,impl_->view.english);
         rows.push_back({{"id",i},{"text",text::Utf8(value.text)},{"secondary",text::Utf8(value.secondary)},
             {"available",value.available},{"progress",value.progress?nlohmann::json(*value.progress):nlohmann::json(nullptr)}});
     }

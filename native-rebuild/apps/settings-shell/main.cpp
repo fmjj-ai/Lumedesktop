@@ -1357,12 +1357,14 @@ private:
 
     void InitializeDesktopAppearance() {
         using StatusStrip = lume::platform::windows::control_center::StatusStrip;
+        using PopupMaterial = lume::menu_bar::PopupMaterial;
         StatusStrip::SetMenu(
-            [](HWND owner, POINT at, const std::vector<LumeWidgetMenu::Entry>& entries, StatusStrip::MenuKind kind) {
+            [](HWND owner, POINT at, const std::vector<LumeWidgetMenu::Entry>& entries,
+                StatusStrip::MenuKind kind, PopupMaterial material) {
                 using Appearance = lume::remake::ContextMenuAppearance;
                 return lume::remake::TrackContextMenu(owner, at, entries,
                     lume::platform::windows::dock_ui::Language(), nullptr, true, false,
-                    kind == StatusStrip::MenuKind::Start ? Appearance::StartMenu : Appearance::DesktopStatus);
+                    kind == StatusStrip::MenuKind::Start ? Appearance::StartMenu : Appearance::DesktopStatus, material);
             });
         if (upgradeProfile.CanRestore(L"desktop-icons.json"))
             desktopIcons_.Restore(lume::remake::DesktopIconsPage::DefaultEnabled);
@@ -1398,8 +1400,8 @@ private:
         menuBar_.SetLaunchpadHandler(
             [this] { return dock_.Running() && dock_.Snapshot().launchpadEnabled; },
             [this](HMONITOR monitor) { return dock_.OpenLaunchpad(monitor); });
-        menuBar_.SetWallpaperHandler([this](HWND bar, RECT anchor) {
-            if (bar) wallpaperPanel_.Toggle(bar, anchor, textRenderingLanguage_, animationsEnabled_);
+        menuBar_.SetWallpaperHandler([this](HWND bar, RECT anchor, PopupMaterial material) {
+            if (bar) wallpaperPanel_.Toggle(bar, anchor, textRenderingLanguage_, animationsEnabled_, material);
             else wallpaperPanel_.Close();
         });
         widgetGalleryPanel_.Configure(&ui_,
@@ -1409,8 +1411,8 @@ private:
             },
             [window=hwnd_] { PostMessageW(window,OpenPageMessage,5,0); },
             [this] { return wallpaperPanel_.TitleCover(); });
-        menuBar_.SetWidgetHandler([this](HWND bar, RECT anchor) {
-            if(bar)widgetGalleryPanel_.Toggle(bar,anchor,textRenderingLanguage_,animationsEnabled_);
+        menuBar_.SetWidgetHandler([this](HWND bar, RECT anchor, PopupMaterial material) {
+            if (bar) widgetGalleryPanel_.Toggle(bar, anchor, textRenderingLanguage_, animationsEnabled_, material);
             else widgetGalleryPanel_.Close();
         });
         if (upgradeProfile.CanRestore(L"menu-bar.json")) {

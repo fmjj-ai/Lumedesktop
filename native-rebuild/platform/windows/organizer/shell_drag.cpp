@@ -64,7 +64,7 @@ public:
 private:
     ULONG references_ = 1;
 };
-DragOutResult Drag(HWND source, const std::vector<std::wstring>& paths, bool desktopTakesBack,DWORD allowed=DROPEFFECT_COPY|DROPEFFECT_LINK) {
+DragOutResult Drag(HWND source, const std::vector<std::wstring>& paths, bool desktopTakesBack) {
     using Microsoft::WRL::ComPtr;
     if (paths.empty()) return {};
     const HRESULT ole = OleInitialize(nullptr);
@@ -99,7 +99,7 @@ DragOutResult Drag(HWND source, const std::vector<std::wstring>& paths, bool des
     DragOutResult result;
     // A null drop source uses the shell's own, which also shows the drag image.
     const HRESULT dropped = SHDoDragDrop(source, data.Get(), desktopTakesBack ? &desktopSource : nullptr,
-                                         allowed, &result.effect);
+                                         DROPEFFECT_COPY | DROPEFFECT_LINK, &result.effect);
     result.desktop = desktopSource.desktop;
     if (dropped != DRAGDROP_S_DROP) result.effect = DROPEFFECT_NONE;
     POINT cursor{};
@@ -109,9 +109,6 @@ DragOutResult Drag(HWND source, const std::vector<std::wstring>& paths, bool des
 }
 DWORD DragPathsOut(HWND source, const std::vector<std::wstring>& paths) {
     return Drag(source, paths, false).effect;
-}
-DWORD DragPathsOutWithEffect(HWND source,const std::vector<std::wstring>& paths,DWORD allowed){
-    return Drag(source,paths,false,allowed&(DROPEFFECT_COPY|DROPEFFECT_MOVE|DROPEFFECT_LINK)).effect;
 }
 DragOutResult DragPathsOutToDesktop(HWND source, const std::vector<std::wstring>& paths) {
     return Drag(source, paths, true);

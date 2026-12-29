@@ -13,6 +13,7 @@ namespace start_menu { struct SystemActions; }
 struct WidgetBitmap;
 class MenuBarRuntime final {
 public:
+    using PanelHandler = std::function<void(HWND, RECT, menu_bar::PopupMaterial)>;
     struct Options {
         HINSTANCE instance = nullptr;
         HWND owner = nullptr;
@@ -25,8 +26,8 @@ public:
         // enables the shared material through systemEffects.
         bool materialEffects = false;
         // The shell owns the wallpaper browser. Null HWND requests dismissal.
-        std::function<void(HWND, RECT)> wallpaperHandler;
-        std::function<void(HWND, RECT)> widgetHandler;
+        PanelHandler wallpaperHandler;
+        PanelHandler widgetHandler;
         std::function<void()> requestExit;
         // With systemEffects off the menu may only use this isolated backend.
         start_menu::SystemActions* isolatedActions = nullptr;
@@ -64,8 +65,8 @@ public:
     bool Initialize(Options, const menu_bar::Preferences&, std::string_view language = "zh-CN");
     bool Apply(const menu_bar::Preferences&);
     void SetLanguage(std::string_view);
-    void SetWallpaperHandler(std::function<void(HWND, RECT)>);
-    void SetWidgetHandler(std::function<void(HWND, RECT)>);
+    void SetWallpaperHandler(PanelHandler);
+    void SetWidgetHandler(PanelHandler);
     void SetLaunchpadHandler(std::function<bool()> available, std::function<bool(HMONITOR)> open);
     void Shutdown();
     bool Running() const;

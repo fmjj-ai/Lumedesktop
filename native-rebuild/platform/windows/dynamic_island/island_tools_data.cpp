@@ -299,7 +299,7 @@ std::wstring IslandClipLabel(const IslandClip& clip,bool english){
 struct IslandToolsData::Storage {
     std::filesystem::path file;
     std::mutex mutex;std::condition_variable wake,idle;
-    struct Snapshot {std::deque<std::shared_ptr<const IslandClip>> history;std::vector<std::wstring> files;bool manualOrder=false;};
+    struct Snapshot {std::deque<std::shared_ptr<const IslandClip>> history;bool manualOrder=false;};
     Snapshot pending;bool dirty=false,busy=false,stop=false;
     std::thread worker;
     std::shared_ptr<ImageFiles> images;
@@ -337,6 +337,7 @@ struct IslandToolsData::Storage {
         }
     }
     void Save(const Snapshot& snapshot){
+        // v1 根级 files 保留空数组；复制文件的路径只来自各条剪贴板记录。
         using json=nlohmann::json;json value={{"schema",1},{"manualOrder",snapshot.manualOrder},{"history",json::array()},{"files",json::array()}};
         for(const auto& clip:snapshot.history){json row={{"id",clip->id},{"locked",clip->locked},{"firstCopy",clip->firstCopy},{"lastUse",clip->lastUse},{"uses",clip->uses},{"kind",static_cast<int>(clip->kind)},{"text",text::Utf8(clip->text)},
             {"effect",clip->effect},{"imageType",static_cast<int>(clip->imageType)},{"files",json::array()},{"image",json::binary(clip->image)}};
@@ -347,7 +348,6 @@ struct IslandToolsData::Storage {
                 row["thumbWidth"]=thumb.width;row["thumbHeight"]=thumb.height;row["thumb"]=json::binary(std::vector<std::uint8_t>(pixels,pixels+thumb.pixels.size()*4));
             }
             for(const auto& path:clip->files)row["files"].push_back(text::Utf8(path));value["history"].push_back(std::move(row));}
-        for(const auto& path:snapshot.files)value["files"].push_back(text::Utf8(path));
         const auto bytes=json::to_cbor(value);if(bytes.size()>DiskLimit)return;
         WriteProtected(file,bytes.data(),bytes.size());
     }
@@ -364,35 +364,30 @@ struct IslandToolsData::Storage {
         clip.thumbnail=std::move(bitmap);clip.loadImage=[files=images,id=clip.id]{return files->Get(id);};return true;
     }
     void Load(IslandToolsData& tools){
-        try{
-            nlohmann::json value;
-            if(!ReadProtected(file,DiskLimit,[&](const BYTE* data,std::size_t size){value=nlohmann::json::from_cbor(data,data+size);}))return;
-            if(value.at("schema")!=1||!value.at("history").is_array()||!value.at("files").is_array())return;
-            std::size_t budget=0;
-            for(const auto& row:value["history"]){
-                // Preferences are loaded by the session after this data model.
-                // Keep the full supported history until that limit is applied.
-                if(tools.history.size()>=IslandClipboardMaxLimit)break;
-                IslandClip clip;const int kind=row.at("kind").get<int>();if(kind<0||kind>2)continue;clip.kind=static_cast<IslandClip::Kind>(kind);
-                if(const auto id=row.find("id");id!=row.end()&&id->is_number_unsigned())clip.id=id->get<std::uint64_t>();
-                clip.locked=row.value("locked",false);
-                clip.firstCopy=row.value("firstCopy",std::uint64_t{});
-                clip.lastUse=row.value("lastUse",std::uint64_t{});
-                clip.uses=row.value("uses",std::uint64_t{});
-                clip.text=text::Wide(row.at("text").get<std::string>());if(clip.text.size()>IslandTextLimit)continue;
-                clip.effect=row.value("effect",DWORD(DROPEFFECT_COPY));if(clip.effect!=DROPEFFECT_MOVE)clip.effect=DROPEFFECT_COPY;
-                for(const auto& path:row.at("files")){if(clip.files.size()>=200)break;clip.files.push_back(text::Wide(path.get<std::string>()));}
-                const int type=row.at("imageType").get<int>();if(type<0||type>2)continue;clip.imageType=static_cast<IslandClip::ImageType>(type);
-                if(row.at("image").is_binary())clip.image=row.at("image").get_binary();
-                if(clip.kind==IslandClip::Kind::Text&&clip.text.empty())continue;
-                if(clip.kind==IslandClip::Kind::Files&&!FilePathsValid(clip.files))continue;
-                if(clip.kind==IslandClip::Kind::Image&&(clip.image.empty()?!Restore(row,clip):clip.image.size()>MaxImage||!Thumbnail(clip)))continue;
-                if(Weight(clip)>HistoryBudget-budget)break;budget+=Weight(clip);tools.history.push_back(std::make_shared<const IslandClip>(std::move(clip)));
-            }
-            for(const auto& path:value["files"]){if(tools.files.size()>=32)break;const auto wide=text::Wide(path.get<std::string>());
-                if(!wide.empty()&&wide.size()<=32760&&GetFileAttributesW(wide.c_str())!=INVALID_FILE_ATTRIBUTES&&std::find(tools.files.begin(),tools.files.end(),wide)==tools.files.end())tools.files.push_back(wide);}
-            tools.manualOrder_=value.value("manualOrder",false);
-        }catch(...){tools.history.clear();tools.files.clear();}
+        nlohmann::json value;
+        if(!ReadProtected(file,DiskLimit,[&](const BYTE* data,std::size_t size){value=nlohmann::json::from_cbor(data,data+size);}))return;
+        if(value.at("schema")!=1||!value.at("history").is_array()||!value.at("files").is_array())return;
+        std::size_t budget=0;
+        for(const auto& row:value["history"]){
+            // 会话稍后应用用户设置，先按支持的最大容量读取剪贴板历史。
+            if(tools.history.size()>=IslandClipboardMaxLimit)break;
+            IslandClip clip;const int kind=row.at("kind").get<int>();if(kind<0||kind>2)continue;clip.kind=static_cast<IslandClip::Kind>(kind);
+            if(const auto id=row.find("id");id!=row.end()&&id->is_number_unsigned())clip.id=id->get<std::uint64_t>();
+            clip.locked=row.value("locked",false);
+            clip.firstCopy=row.value("firstCopy",std::uint64_t{});
+            clip.lastUse=row.value("lastUse",std::uint64_t{});
+            clip.uses=row.value("uses",std::uint64_t{});
+            clip.text=text::Wide(row.at("text").get<std::string>());if(clip.text.size()>IslandTextLimit)continue;
+            clip.effect=row.value("effect",DWORD(DROPEFFECT_COPY));if(clip.effect!=DROPEFFECT_MOVE)clip.effect=DROPEFFECT_COPY;
+            for(const auto& path:row.at("files")){if(clip.files.size()>=200)break;clip.files.push_back(text::Wide(path.get<std::string>()));}
+            const int type=row.at("imageType").get<int>();if(type<0||type>2)continue;clip.imageType=static_cast<IslandClip::ImageType>(type);
+            if(row.at("image").is_binary())clip.image=row.at("image").get_binary();
+            if(clip.kind==IslandClip::Kind::Text&&clip.text.empty())continue;
+            if(clip.kind==IslandClip::Kind::Files&&!FilePathsValid(clip.files))continue;
+            if(clip.kind==IslandClip::Kind::Image&&(clip.image.empty()?!Restore(row,clip):clip.image.size()>MaxImage||!Thumbnail(clip)))continue;
+            if(Weight(clip)>HistoryBudget-budget)break;budget+=Weight(clip);tools.history.push_back(std::make_shared<const IslandClip>(std::move(clip)));
+        }
+        tools.manualOrder_=value.value("manualOrder",false);
     }
 };
 IslandToolsData::IslandToolsData(std::filesystem::path file){
@@ -442,8 +437,8 @@ bool IslandToolsData::TrimHistory(){
     }
     return false;
 }
-void IslandToolsData::ApplyPreferences(bool clipboard,bool stash,std::size_t limit,Policy next){
-    clipboardEnabled=clipboard;stashEnabled=stash;clipboardLimit=std::clamp(limit,std::size_t(1),IslandClipboardMaxLimit);
+void IslandToolsData::ApplyPreferences(bool clipboard,std::size_t limit,Policy next){
+    clipboardEnabled=clipboard;clipboardLimit=std::clamp(limit,std::size_t(1),IslandClipboardMaxLimit);
     const bool reorder = next.order != policy.order;
     // 启动时载入偏好不是主动切换排序方式，不覆盖磁盘上的手动顺序。
     const bool resetManual=reorder&&preferencesApplied_&&manualOrder_;
@@ -578,9 +573,8 @@ bool IslandToolsData::Remember(IslandClip clip, bool freshSequence){
     Changed(admitImage?entry.get():nullptr);
     return true;
 }
-void IslandToolsData::Changed(){Changed(nullptr);}
 void IslandToolsData::Changed(IslandClip* image){
-    if(storage_)storage_->Queue({history,files,manualOrder_},image);
+    if(storage_)storage_->Queue({history,manualOrder_},image);
     if(onChanged)onChanged();
 }
 void IslandToolsData::Flush(){if(storage_)storage_->Flush();}

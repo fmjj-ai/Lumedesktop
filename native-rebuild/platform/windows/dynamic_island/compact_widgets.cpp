@@ -118,7 +118,6 @@ CompactValue ReadCompact(W kind,const CompactData& data,const dynamic_island::We
     case W::Disk:return Percent(data.disk,0xffce6b);
     case W::CpuMemory:{auto out=Percent(fresh?metrics->cpu:std::optional<double>{},0x7be0a2);
         if(fresh&&metrics->memory){out.secondProgress=*metrics->memory/100;out.secondary=std::to_wstring(static_cast<int>(std::lround(*metrics->memory)))+L"%";}return out;}
-    case W::Files:return Text(std::to_wstring(data.files)+(english?L" files":L" 个文件"));
     default:break;
     }
     if(!weather.available)return {};
@@ -142,7 +141,7 @@ CompactValue ReadCompact(W kind,const CompactData& data,const dynamic_island::We
 }
 void DrawCompact(WidgetCanvas& c,W kind,WidgetRect r,const CompactData& data,const dynamic_island::Weather& weather,
     const std::optional<performance::Snapshot>& metrics,bool english,float alpha,bool right,bool centered) {
-    if(kind==W::None||alpha<=.01f)return;
+    if(!dynamic_island::SelectableCompactWidget(kind)||alpha<=.01f)return;
     const auto value=ReadCompact(kind,data,weather,metrics,english);
     const auto alignedX=[&](float width){return centered?r.x+(r.width-width)/2:right?r.x+r.width-width:r.x;};
     const float cy=r.y+r.height/2;
@@ -187,11 +186,10 @@ void DrawCompact(WidgetCanvas& c,W kind,WidgetRect r,const CompactData& data,con
         c.Text(last,{x+firstWidth,cy-9,lastWidth+1,18},font,0xe83332,alpha,WidgetTextWeight::Semibold);
         return;
     }
-    // Only weather and file widgets use a semantic pictogram. Text and meter
-    // widgets must not acquire a second generic icon from the picker assets.
-    const bool pictogram=kind>=W::Weather||kind==W::Files;
+    // 只有天气组件在文字旁显示图标。
+    const bool pictogram=dynamic_island::WeatherCompactWidget(kind);
     const bool two=!value.secondary.empty();const float font=two?9.f:11.f;
-    const std::wstring label=kind==W::Files?std::to_wstring(data.files):value.text;
+    const auto& label=value.text;
     const float iconWidth=pictogram?21.f:0.f;
     const float textWidth=(std::min)(r.width-iconWidth,(std::max)(c.MeasureText(label,font,WidgetTextWeight::Semibold),
         two?c.MeasureText(value.secondary,font,WidgetTextWeight::Normal):0.f));

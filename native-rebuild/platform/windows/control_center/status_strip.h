@@ -1,4 +1,5 @@
 #pragma once
+#include "core/menu_bar/menu_bar.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include <functional>
 #include <memory>
@@ -11,12 +12,16 @@ public:
     enum class Icon { Tray, Focus, Wifi, Bluetooth, Sound, Battery, Input, Search, Center, Clock, Display };
     using Activate = std::function<void(Icon, RECT, bool)>;
     enum class MenuKind { Standard, Start };
-    using Menu = std::optional<UINT>(*)(HWND, POINT, const std::vector<LumeWidgetMenu::Entry>&, MenuKind);
+    using Menu = std::optional<UINT>(*)(HWND, POINT, const std::vector<LumeWidgetMenu::Entry>&,
+        MenuKind, menu_bar::PopupMaterial);
     static void SetMenu(Menu menu);
-    static std::optional<UINT> PresentMenu(HWND, POINT, const std::vector<LumeWidgetMenu::Entry>&, MenuKind);
+    static std::optional<UINT> PresentMenu(HWND, POINT, const std::vector<LumeWidgetMenu::Entry>&,
+        MenuKind, menu_bar::PopupMaterial);
     static void SetTopBarRegions(const void* owner, const std::vector<RECT>& regions);
-    static void InputMenu(HWND owner, RECT anchor, HWND target = nullptr);
-    static void ClockMenu(HWND owner, RECT anchor);
+    static void InputMenu(HWND owner, RECT anchor, HWND target = nullptr,
+        menu_bar::PopupMaterial material = menu_bar::PopupMaterial::Frosted);
+    static void ClockMenu(HWND owner, RECT anchor,
+        menu_bar::PopupMaterial material = menu_bar::PopupMaterial::Frosted);
     StatusStrip();
     ~StatusStrip();
     StatusStrip(const StatusStrip&) = delete;

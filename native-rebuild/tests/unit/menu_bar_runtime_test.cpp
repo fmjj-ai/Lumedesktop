@@ -11,6 +11,7 @@
 #include <objbase.h>
 #include <algorithm>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -23,17 +24,21 @@ namespace wallpaper_sample = lume::platform::windows::menu_bar_wallpaper;
 using Icon = lume::platform::windows::control_center::StatusStrip::Icon;
 using Page = lume::platform::windows::ControlCenterWindow::Page;
 using Material = lume::menu_bar::Material;
+using PopupMaterial = lume::menu_bar::PopupMaterial;
 using MenuKind = lume::platform::windows::control_center::StatusStrip::MenuKind;
 namespace start = lume::platform::windows::start_menu;
 namespace {
 unsigned menuPresentations = 0;
 UINT menuSelection = 0;
 MenuKind menuKind = MenuKind::Standard;
+PopupMaterial menuMaterial = PopupMaterial::Frosted;
 std::vector<LumeWidgetMenu::Entry> menuEntries;
-std::optional<UINT> PresentFixtureMenu(HWND, POINT, const std::vector<LumeWidgetMenu::Entry>& entries, MenuKind kind) {
+std::optional<UINT> PresentFixtureMenu(HWND, POINT, const std::vector<LumeWidgetMenu::Entry>& entries,
+    MenuKind kind, PopupMaterial material) {
     ++menuPresentations;
     menuEntries = entries;
     menuKind = kind;
+    menuMaterial = material;
     return menuSelection;
 }
 struct FakeSystem final : start::SystemActions {
@@ -132,6 +137,11 @@ void VerifyAppearanceAndProjection() {
         Require(appearance::Resolve(theme, {0}, true, Material::Transparent).dark &&
             !appearance::Resolve(theme, {0xffffff}, true, Material::Transparent).dark, "transparent text color adapts");
     }
+    Require(menu_bar_actions::ControlMaterial(PopupMaterial::Frosted) == ControlCenterWindow::Material::Frosted &&
+        menu_bar_actions::ControlMaterial(PopupMaterial::Liquid) == ControlCenterWindow::Material::Liquid,
+        "top control center requests the same glass on every page");
+    Require(menu_bar_actions::ControlPage(Icon::Center) == Page::Home, "control center page mapping");
+    Require(menu_bar_actions::ControlPage(Icon::Wifi) == Page::Wifi, "wifi page mapping");
     Require(menu_bar_actions::ControlPage(Icon::Bluetooth) == Page::Bluetooth, "bluetooth page mapping");
     Require(menu_bar_actions::ControlPage(Icon::Sound) == Page::Sound, "sound page mapping");
     Require(!menu_bar_actions::ControlPage(Icon::Display), "displays are reached through control center");
@@ -248,6 +258,8 @@ void Verify() {
     Fixture fixture(primary->rcMonitor);
     HWND wallpaperOwner = nullptr;
     RECT wallpaperAnchor{};
+    PopupMaterial wallpaperMaterial = PopupMaterial::Frosted;
+    std::optional<PopupMaterial> widgetMaterial;
     unsigned toggles = 0, dismissals = 0;
     FakeSystem system;
     MenuBarRuntime runtime;
@@ -280,9 +292,9 @@ void Verify() {
     Require(handles.size() == displays.size(), "all monitor bars");
     const auto absentAnchor = runtime.WallpaperAnchor(handles.front());
     Require(IsRectEmpty(&absentAnchor), "no wallpaper button without a handler");
-    runtime.SetWallpaperHandler([&](HWND owner, RECT anchor) {
+    runtime.SetWallpaperHandler([&](HWND owner, RECT anchor, PopupMaterial material) {
         wallpaperAnchor = anchor;
-        if (owner) ++toggles;
+        if (owner) { ++toggles; wallpaperMaterial = material; }
         else ++dismissals;
         wallpaperOwner = wallpaperOwner == owner ? nullptr : owner;
     });
@@ -357,7 +369,8 @@ void Verify() {
         const auto before = dismissals;
         click();
         Require(!wallpaperOwner && dismissals == before + 1, "another menu dismisses the wallpaper popup");
-        Require(menuPresentations == 1 && settingsRequests == 1 && menuKind == MenuKind::Start,
+        Require(menuPresentations == 1 && settingsRequests == 1 && menuKind == MenuKind::Start &&
+            menuMaterial == PopupMaterial::Frosted,
             "preferences opens settings from the dedicated start menu");
         const auto verifyRows = [](std::initializer_list<const wchar_t*> labels) {
             using Role = LumeWidgetMenu::Role;
@@ -415,6 +428,59 @@ void Verify() {
         Require(menuKind == MenuKind::Standard && system.executed.size() == 4 && exitRequests == 1 &&
             settingsRequests == 1, "obsolete and cross-menu commands cannot reach the start menu");
         runtime.SetLanguage("zh-CN");
+        // 隔离桌面不启动系统控制器或 GPU，直接记录每个入口交给呈现器的请求。
+        menuSelection = 0;
+        clickWallpaper(handle);
+        Require(wallpaperMaterial == PopupMaterial::Frosted, "default wallpaper glass");
+        preferences.material = Material::Liquid;
+        Require(Apply(runtime, preferences) && !wallpaperOwner && runtime.Handles() == handles,
+            "switching to liquid retires the old wallpaper panel but not its bar");
+        clickWallpaper(handle);
+        Require(wallpaperMaterial == PopupMaterial::Liquid, "wallpaper uses live liquid preference");
+        const auto presentations = menuPresentations;
+        click();
+        Require(menuPresentations == presentations + 1 && menuKind == MenuKind::Start &&
+            menuMaterial == PopupMaterial::Liquid, "start menu requests liquid");
+        click(52);
+        Require(menuPresentations == presentations + 2 && menuKind == MenuKind::Standard &&
+            menuMaterial == PopupMaterial::Liquid, "application menu requests liquid");
+        const auto anchor = runtime.WallpaperAnchor(handle);
+        StatusStrip::ClockMenu(fixture.window, anchor);
+        Require(menuMaterial == PopupMaterial::Frosted, "desktop clock keeps its own frosted menu");
+        StatusStrip::ClockMenu(handle, anchor, preferences.Popup());
+        Require(menuMaterial == PopupMaterial::Liquid, "top clock forwards liquid");
+        StatusStrip::InputMenu(fixture.window, anchor, fixture.window);
+        Require(menuMaterial == PopupMaterial::Frosted, "desktop input menu stays frosted");
+        StatusStrip::InputMenu(handle, anchor, fixture.window, preferences.Popup());
+        Require(menuPresentations == presentations + 6 && menuMaterial == PopupMaterial::Liquid,
+            "top input menu forwards liquid");
+        runtime.SetWidgetHandler([&](HWND owner, RECT, PopupMaterial material) {
+            if (owner) widgetMaterial = material;
+            else widgetMaterial.reset();
+        });
+        const auto clickWidget = [&] {
+            const auto button = runtime.WidgetAnchor(handle);
+            RECT bounds{};
+            Require(GetWindowRect(handle, &bounds) && !IsRectEmpty(&button), "widget button available");
+            const auto point = MAKELPARAM((button.left + button.right) / 2 - bounds.left, (button.bottom - button.top) / 2);
+            SendMessageW(handle, WM_LBUTTONDOWN, MK_LBUTTON, point);
+            SendMessageW(handle, WM_LBUTTONUP, 0, point);
+        };
+        clickWidget();
+        Require(widgetMaterial == PopupMaterial::Liquid, "gallery receives live liquid preference");
+        preferences.material = Material::Transparent;
+        Require(Apply(runtime, preferences) && !widgetMaterial && runtime.Handles() == handles,
+            "leaving liquid dismisses the gallery in place");
+        clickWidget();
+        Require(widgetMaterial == PopupMaterial::Frosted, "transparent bar keeps frosted popups");
+        preferences.material = Material::Automatic;
+        Require(Apply(runtime, preferences) && widgetMaterial == PopupMaterial::Frosted,
+            "unchanged popup material does not dismiss the gallery");
+        click();
+        Require(!widgetMaterial && menuMaterial == PopupMaterial::Frosted, "automatic menu is not stale liquid");
+        runtime.SetWidgetHandler({});
+        preferences.material = Material::Frosted;
+        Require(Apply(runtime, preferences) && runtime.Handles() == handles, "restore default bar in place");
     }
     Require(runtime.Inspect().registeredAppBars == 0, "isolated appbar effects");
     Require(runtime.Inspect().statusTimer == 1, "visible status timer");

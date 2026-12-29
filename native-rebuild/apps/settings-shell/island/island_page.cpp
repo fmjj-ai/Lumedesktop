@@ -5,9 +5,9 @@ namespace {
 using labels::Text;
 using namespace platform::windows;
 constexpr Text Description{
-    L"在屏幕顶部显示正在播放的音乐、通知和文件架。\n可选择点击展开或悬停展开。",
-    L"在螢幕頂部顯示正在播放的音樂、通知和檔案架。\n可選擇按一下展開或懸停展開。",
-    L"See music, notifications and files at the top of your screen. Choose whether to expand the island by clicking or hovering."};
+    L"在屏幕顶部查看正在播放的音乐、通知和剪贴板历史。\n可选择点击展开或悬停展开。",
+    L"在螢幕頂部查看正在播放的音樂、通知和剪貼簿歷史。\n可選擇按一下展開或懸停展開。",
+    L"See music, notifications and clipboard history at the top of your screen. Click or hover to expand the island."};
 constexpr Text Appearance{L"外观", L"外觀", L"Appearance"};
 constexpr Text Animation{L"动画", L"動畫", L"Animation"};
 constexpr Text Style{L"样式", L"樣式", L"Style"};

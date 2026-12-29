@@ -1,26 +1,37 @@
 #include "apps/settings-shell/settings_tray.h"
-#include "platform/windows/lume_resource.h"
+#include "platform/windows/diagnostics/runtime_log.h"
+#include "platform/windows/orbitdesk_icon.h"
 #include <shellapi.h>
 
 namespace lume::remake {
 namespace {
+// “OD” 避开同路径官方版的 UID 1 快照；安装版和便携版不共用绑定路径的 GUID。
+constexpr UINT OrbitDeskTrayId = 0x4F44;
+
 NOTIFYICONDATAW TrayIcon(HWND owner) {
     NOTIFYICONDATAW icon{};
     icon.cbSize = sizeof(icon);
     icon.hWnd = owner;
-    icon.uID = 1;
+    icon.uID = OrbitDeskTrayId;
     return icon;
 }
 }
 
 void SettingsTray::Attach(HWND owner) {
+    const auto image = platform::windows::LoadOrbitDeskIcon(32);
+    if (!image) {
+        platform::windows::diag::Log("tray", "OrbitDesk icon load failed, win32=" + std::to_string(GetLastError()));
+        available_ = false;
+        KillTimer(owner, Retry);
+        return;
+    }
     auto icon = TrayIcon(owner);
     icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     icon.uCallbackMessage = Notify;
-    icon.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_LUME_APP));
+    icon.hIcon = image.get();
     lstrcpyW(icon.szTip, L"OrbitDesk");
     available_ = Shell_NotifyIconW(NIM_ADD, &icon) || Shell_NotifyIconW(NIM_MODIFY, &icon);
-    // The logon task can run before Explorer creates the notification area.
+    // 登录任务可能早于资源管理器的通知区域启动。
     if (available_) KillTimer(owner, Retry);
     else SetTimer(owner, Retry, 3000, nullptr);
 }

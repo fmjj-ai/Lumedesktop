@@ -322,6 +322,60 @@ foreach ($binary in @($setup, (Join-Path $extractedApp 'LumeShell.exe'))) {
         throw "Unexpected OrbitDesk product name or version in $binary"
     }
 }
+# 只读解包后主程序的资源，不执行它，也不通过 Explorer 的缓存取图。
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+
+public static class OrbitDeskIconCheck {
+    const int RT_GROUP_ICON = 14, RT_ICON = 3, IDI_LUME_APP = 101;
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibraryEx(string file, IntPtr reserved, uint flags);
+    [DllImport("kernel32")] static extern bool FreeLibrary(IntPtr module);
+    [DllImport("kernel32", SetLastError = true)] static extern IntPtr FindResourceW(IntPtr module, IntPtr name, IntPtr type);
+    [DllImport("kernel32", SetLastError = true)] static extern int SizeofResource(IntPtr module, IntPtr resource);
+    [DllImport("kernel32", SetLastError = true)] static extern IntPtr LoadResource(IntPtr module, IntPtr resource);
+    [DllImport("kernel32", SetLastError = true)] static extern IntPtr LockResource(IntPtr block);
+
+    static byte[] Read(IntPtr module, int type, int id) {
+        var resource = FindResourceW(module, (IntPtr)id, (IntPtr)type);
+        if (resource == IntPtr.Zero) throw new Win32Exception();
+        int size = SizeofResource(module, resource);
+        if (size == 0) throw new Win32Exception();
+        var block = LoadResource(module, resource);
+        if (block == IntPtr.Zero) throw new Win32Exception();
+        var data = LockResource(block);
+        if (data == IntPtr.Zero) throw new Win32Exception();
+        var bytes = new byte[size];
+        Marshal.Copy(data, bytes, 0, size);
+        return bytes;
+    }
+
+    public static int Verify(string exe, string icon) {
+        var ico = File.ReadAllBytes(icon);
+        var module = LoadLibraryEx(exe, IntPtr.Zero, 2); // LOAD_LIBRARY_AS_DATAFILE
+        if (module == IntPtr.Zero) throw new Win32Exception();
+        try {
+            var group = Read(module, RT_GROUP_ICON, IDI_LUME_APP);
+            int count = BitConverter.ToUInt16(ico, 4);
+            if (count == 0 || group.Length != 6 + count * 14 || !group.AsSpan(0, 6).SequenceEqual(ico.AsSpan(0, 6)))
+                throw new InvalidDataException("主程序图标组与 orbitdesk.ico 不一致。");
+            for (int i = 0; i < count; ++i) {
+                // ICO 目录项以文件偏移结尾，资源组目录项以 RT_ICON 编号结尾。
+                int src = 6 + 16 * i, dst = 6 + 14 * i;
+                var frame = Read(module, RT_ICON, BitConverter.ToUInt16(group, dst + 12));
+                int size = BitConverter.ToInt32(ico, src + 8), offset = BitConverter.ToInt32(ico, src + 12);
+                if (!group.AsSpan(dst, 12).SequenceEqual(ico.AsSpan(src, 12)) ||
+                    !frame.AsSpan().SequenceEqual(ico.AsSpan(offset, size)))
+                    throw new InvalidDataException($"主程序图标第 {i + 1} 帧与 orbitdesk.ico 不一致。");
+            }
+            return count;
+        } finally { FreeLibrary(module); }
+    }
+}
+'@
+$brandIconFrames = [OrbitDeskIconCheck]::Verify((Join-Path $extractedApp 'LumeShell.exe'), (Join-Path $source 'packaging\orbitdesk.ico'))
 if ($context) {
     Complete-RemakeSignedPackage -Setup $setup -ExtractedApp $extractedApp -Output $output         -Context $context -Records $signingRecords -Compiler $compiler
 }
@@ -356,6 +410,7 @@ $result = [pscustomobject]@{
     revision = $head
     dirty = $dirty
     extractedExe = Join-Path $extractedApp 'LumeShell.exe'
+    brandIconFrames = $brandIconFrames
     payloadSHA256 = $payloadHashes['LumeShell.exe']
     payloadFilesSHA256 = $payloadHashes
     taskbarStaticValidation = $taskbar.staticValidation

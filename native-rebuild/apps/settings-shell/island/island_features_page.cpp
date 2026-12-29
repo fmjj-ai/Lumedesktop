@@ -1,6 +1,5 @@
 #include "apps/settings-shell/island/island_features_page.h"
 #include "apps/shell/dynamic_island_session.h"
-#include <algorithm>
 
 namespace lume::remake {
 namespace {
@@ -20,15 +19,8 @@ Text Connection(const std::string& state) {
 }
 }
 
-Text IslandFeaturesPage::Value(std::wstring value) {
-    values_.push_back(std::move(value));
-    auto text=values_.back().c_str();
-    return {text,text,text};
-}
-
 void IslandFeaturesPage::Hide() {
     rows_.Clear();
-    values_.clear();
 }
 
 void IslandFeaturesPage::Number(Text label, int value, int low, int high, SettingsRows::Commit commit) {
@@ -38,7 +30,6 @@ void IslandFeaturesPage::Number(Text label, int value, int low, int high, Settin
 }
 
 void IslandFeaturesPage::Build() {
-    values_.clear();
     if (!island_.Enabled()) return;
     const auto state=island_.Features();
     if (state.noticeLoadFailed || state.toolsLoadFailed) rows_.SetError(true);
@@ -110,8 +101,7 @@ void IslandFeaturesPage::BuildTools(const shell::IslandFeatureState& state) {
             auto next=island_.Features().tools;
             edit(next,value);
             RebuildAfterCommit();
-            if (!island_.SaveTools(next)) return false;
-            return true;
+            return island_.SaveTools(next);
         };
     };
     const auto flag=[&](Text label,bool Policy::*field,Text note=labels::Empty) {
@@ -142,9 +132,5 @@ void IslandFeaturesPage::BuildTools(const shell::IslandFeatureState& state) {
                 h.text=(mask&1)!=0; h.links=(mask&2)!=0; h.images=(mask&4)!=0; h.files=(mask&8)!=0;
             }));
     }
-    rows_.Group({L"文件暂存",L"檔案暫存",L"File stash"});
-    rows_.Switch({L"启用文件暂存",L"啟用檔案暫存",L"Enable file stash"},t.stashEnabled,
-        save([](Tools& next,int on){next.stashEnabled=on!=0;}),t.stashEnabled ?
-        Value(std::wstring(tr({L"已暂存文件：",L"已暫存檔案：",L"Stashed files: "}))+std::to_wstring(state.stashCount)) : labels::Empty);
 }
 }

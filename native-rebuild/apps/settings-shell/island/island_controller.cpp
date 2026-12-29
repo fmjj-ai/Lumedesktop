@@ -4,9 +4,11 @@
 #include "apps/shell/island_notification_preferences.h"
 #include "apps/shell/widget_style_access.h"
 #include "core/widget/widget_preferences_store.h"
+#include "platform/windows/diagnostics/runtime_log.h"
 #include "platform/windows/dynamic_island/system_media_session.h"
 #include "platform/windows/dynamic_island/island_tools_data.h"
 #include "platform/windows/local_settings_file_store.h"
+#include "vendor/nlohmann/json.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <utility>
@@ -114,7 +116,6 @@ bool IslandController::Start() {
         options.preferencesPath = preferencesPath_;
         options.displayDefaults = Defaults();
         options.toolsDefaults.clipboardEnabled = false;
-        options.toolsDefaults.stashEnabled = false;
         options.toolsDefaults.clipboardLimit = 100;
         options.notificationDefaults.messagesQQ = true;
         options.notificationDefaults.messagesWeChat = true;
@@ -188,8 +189,13 @@ void IslandController::Shutdown() {
     } else if (!preferencesPath_.empty()) {
         LocalSettingsFileStore files;
         if (shell::IslandToolsPreferences(files,preferencesPath_).Snapshot().history.clearOnExit) {
-            IslandToolsData stored(std::filesystem::u8path(preferencesPath_ + ".tools"));
-            stored.ClearUnlocked();
+            // 此处也由析构调用。损坏的历史文件不能按空记录覆盖，日志不写剪贴板内容。
+            try {
+                IslandToolsData stored(std::filesystem::u8path(preferencesPath_ + ".tools"));
+                stored.ClearUnlocked();
+            } catch (const nlohmann::json::exception&) {
+                diag::Log("island-clipboard", "clear-on-exit failed: invalid .tools format");
+            }
         }
     }
     Stop();

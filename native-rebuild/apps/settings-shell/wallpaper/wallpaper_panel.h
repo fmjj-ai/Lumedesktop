@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/menu_bar/menu_bar.h"
 #include <windows.h>
 #include <memory>
 #include <string>
@@ -16,7 +17,7 @@ public:
     explicit WallpaperPanel(WallpaperController& controller);
     ~WallpaperPanel();
     void Configure(const std::string& cache, const SettingsCanvas* host);
-    void Toggle(HWND bar, RECT screenRect, const std::string& language, bool animations);
+    void Toggle(HWND bar, RECT screenRect, const std::string& language, bool animations, menu_bar::PopupMaterial material);
     void Close();
     void DataChanged();
     HWND Handle() const;

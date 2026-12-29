@@ -15,6 +15,7 @@
 #include "platform/windows/dock/dock_window.h"
 #include "platform/windows/dock/launchpad_window.h"
 #include "platform/windows/local_settings_file_store.h"
+#include "platform/windows/orbitdesk_icon.h"
 #include "platform/windows/organizer/organizer_icon_client.h"
 #include "platform/windows/organizer/organizer_icons.h"
 #include "platform/windows/organizer/organizer_drop_target.h"
@@ -85,18 +86,13 @@ const char* MaterialStatus(WidgetMaterialState state) {
     default: return "inactive";
     }
 }
-std::shared_ptr<const WidgetBitmap> ReadDockArtwork(const std::filesystem::path& file) {
-    using Microsoft::WRL::ComPtr;
-    ComPtr<IWICImagingFactory> factory;
-    ComPtr<IWICBitmapDecoder> decoder;
-    ComPtr<IWICBitmapFrameDecode> frame;
-    ComPtr<IWICFormatConverter> converted;
+constexpr UINT DockArtworkPixels = 256;
+std::shared_ptr<const WidgetBitmap> DockBitmap(IWICImagingFactory* factory, IWICBitmapSource* frame) {
+    Microsoft::WRL::ComPtr<IWICFormatConverter> converted;
     UINT width = 0, height = 0;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
-        FAILED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder)) ||
-        FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&width, &height)) || width != 256 || height != 256 ||
+    if (FAILED(frame->GetSize(&width, &height)) || width != DockArtworkPixels || height != DockArtworkPixels ||
         FAILED(factory->CreateFormatConverter(&converted)) ||
-        FAILED(converted->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+        FAILED(converted->Initialize(frame, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
                                      nullptr, 0, WICBitmapPaletteTypeCustom))) return {};
     auto bitmap = std::make_shared<WidgetBitmap>();
     bitmap->width = width;
@@ -106,6 +102,25 @@ std::shared_ptr<const WidgetBitmap> ReadDockArtwork(const std::filesystem::path&
                                      reinterpret_cast<BYTE*>(bitmap->pixels.data())))) return {};
     if (std::none_of(bitmap->pixels.begin(), bitmap->pixels.end(), [](auto pixel) { return pixel >> 24; })) return {};
     return bitmap;
+}
+std::shared_ptr<const WidgetBitmap> ReadDockArtwork(const std::filesystem::path& file) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame))) return {};
+    return DockBitmap(factory.Get(), frame.Get());
+}
+std::shared_ptr<const WidgetBitmap> ReadDockBrandIcon() {
+    using Microsoft::WRL::ComPtr;
+    const auto icon = LoadOrbitDeskIcon(static_cast<int>(DockArtworkPixels));
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmap> frame;
+    if (!icon || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->CreateBitmapFromHICON(icon.get(), &frame))) return {};
+    return DockBitmap(factory.Get(), frame.Get());
 }
 // The shared widget menu draws with GDI+; it is started only around a menu.
 template<class Show> UINT Menu(Show show) {
@@ -259,6 +274,8 @@ struct DockSession::Impl {
     }
     unsigned iconPixels = 0;
     OrganizerIconCache icons;
+    // 首次绘制前解码一次，所有屏幕的图标、预览角标和倒影共用同一份像素。
+    const std::shared_ptr<const WidgetBitmap> brandIcon = ReadDockBrandIcon();
     std::vector<std::wstring> requestedIconPaths;
     enum class Artwork { RecycleBin, Count };
     struct ArtworkSlot { std::shared_ptr<const WidgetBitmap> bitmap; bool attempted = false; };
@@ -476,6 +493,8 @@ struct DockSession::Impl {
             artworkDirectory = std::filesystem::path(module).parent_path() / L"ui/assets/dock";
         } else module.clear();
         if (const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(module))) lumePath = *normalized;
+        // 单元测试宿主未链接应用图标，仍可按原有路径走通用取图。
+        if (!brandIcon && !options.verification) diag::Log("dock", "OrbitDesk icon resource unavailable");
         docks.push_back(std::make_unique<DockWindow>(instance, Ports(0)));
         screens = ReadScreens();
         Load();
@@ -674,7 +693,7 @@ struct DockSession::Impl {
         for(const auto& item:items)
             if(item.kind!=dock::Kind::Launchpad&&item.kind!=dock::Kind::Separator&&item.kind!=dock::Kind::Collection&&
                item.kind!=dock::Kind::SystemTray&&item.kind!=dock::Kind::StartMenu&&item.kind!=dock::Kind::NotificationArea&&
-               !icons.Find(OrganizerWide(item.kind==dock::Kind::Lume?lumePath:item.path)))++missingIcons;
+               !HasBrandIcon(item)&&!icons.Find(OrganizerWide(item.path)))++missingIcons;
         const auto& inventory = screens;
         int selected = prefs.screen < 0 ? Primary(inventory) : SelectedScreen(inventory);
         if (prefs.screen > 0 && !selected)
@@ -716,7 +735,11 @@ struct DockSession::Impl {
         }
         return cached.bitmap;
     }
+    bool HasBrandIcon(const dock::Item& item) const {
+        return brandIcon && UsesDockBrandIcon(item, lumePath);
+    }
     std::shared_ptr<const WidgetBitmap> Icon(const dock::Item& item) {
+        if (HasBrandIcon(item)) return brandIcon;
         switch (item.kind) {
         case dock::Kind::Launchpad:
         case dock::Kind::SystemTray:
@@ -733,19 +756,16 @@ struct DockSession::Impl {
             break;
         default: break;
         }
-        const auto& path = item.kind == dock::Kind::Lume ? lumePath : item.path;
-        return path.empty() ? nullptr : icons.Find(OrganizerWide(path));
+        return item.path.empty() ? nullptr : icons.Find(OrganizerWide(item.path));
     }
     void UpdateIcons() {
         if (!helper) return;
         std::vector<std::wstring> paths;
         for (const auto& item : items) {
+            if (HasBrandIcon(item)) continue;
             if (item.kind == dock::Kind::Collection) {
                 for (const auto& member : item.previewPaths) paths.push_back(OrganizerWide(member));
-            } else {
-                const auto& path = item.kind == dock::Kind::Lume ? lumePath : item.path;
-                if (!path.empty()) paths.push_back(OrganizerWide(path));
-            }
+            } else if (!item.path.empty()) paths.push_back(OrganizerWide(item.path));
         }
         // Keep the visible page ahead of background inventory so every page
         // can load its real icons while the cache remains bounded.
@@ -755,7 +775,6 @@ struct DockSession::Impl {
                     for (const auto& member : entry.previewPaths) paths.push_back(OrganizerWide(member));
                 } else paths.push_back(OrganizerWide(entry.path));
             }
-        if (!lumePath.empty()) paths.push_back(OrganizerWide(lumePath));
         // Keep collection previews warm before the rest of a large launchpad.
         for (const auto& collection : prefs.collections) {
             const auto members = dock::CollectionItems(collection, pathKey);

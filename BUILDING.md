@@ -33,7 +33,7 @@
 
 `Prepare-Runtime.ps1` 校验并准备 `mpv.exe`、`d3dcompiler_43.dll` 和 6 个时钟字体。`Prepare-Taskbar.ps1` 校验并准备含 x64、ARM64、运行库、框架及许可的 38 项任务栏依赖。对应的 TranslucentTB 源码版本和修改见 [SOURCE.md](native-rebuild/vendor/taskbar-runtime/2026.1/SOURCE.md)。外部文件的使用条款见 [THIRD-PARTY.md](THIRD-PARTY.md)。
 
-其余文件从本仓库编译或按清单复制。安装包输出到 `build-artifacts\native-rebuild\package-remake\<时间戳>\OrbitDeskSetup-1.2.0.exe`。打包脚本解包校验文件数量、每项 SHA-256、版本、安装目录规则和播放器启动。查看同目录的 `verification.json`、`build.log`、`compile.log` 和 `extract.log`。这些本地文件可能包含你的目录名，请勿原样公开。
+其余文件从本仓库编译或按清单复制。安装包输出到 `build-artifacts\native-rebuild\package-remake\<时间戳>\OrbitDeskSetup-1.2.0.exe`。打包脚本解包校验文件数量、每项 SHA-256、版本、安装目录规则和播放器启动，并逐帧比对主程序内嵌图标与 `orbitdesk.ico`。查看同目录的 `verification.json`、`build.log`、`compile.log` 和 `extract.log`。这些本地文件可能包含你的目录名，请勿原样公开。
 
 ## 与签名发行版的区别
 

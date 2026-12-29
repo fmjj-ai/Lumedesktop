@@ -33,12 +33,11 @@ std::wstring DateTime(bool full = false) {
     GetTimeFormatEx(locale, 0, &now, L"HH:mm", time, 40);
     return std::wstring(date) + L"  " + time;
 }
-UINT Choose(HWND owner, RECT anchor, const std::vector<Entry>& entries) {
+UINT Choose(HWND owner, RECT anchor, const std::vector<Entry>& entries, menu_bar::PopupMaterial material) {
     const POINT at{anchor.left, anchor.bottom + MulDiv(5, GetDpiForWindow(owner), 96)};
-    if (showMenu) {
-        if (const auto selected = showMenu(owner, at, entries, StatusStrip::MenuKind::Standard)) return *selected;
-        if (!IsWindow(owner)) return 0;
-    }
+    if (const auto selected = StatusStrip::PresentMenu(owner, at, entries, StatusStrip::MenuKind::Standard, material))
+        return *selected;
+    if (!IsWindow(owner)) return 0;
     const auto menu = CreatePopupMenu();
     if (!menu) return 0;
     for (const auto& item : entries)
@@ -56,11 +55,12 @@ void Settings(HWND owner, const wchar_t* uri) {
 }
 
 void StatusStrip::SetMenu(Menu menu) { showMenu = menu; }
-std::optional<UINT> StatusStrip::PresentMenu(HWND owner, POINT point, const std::vector<Entry>& entries, MenuKind kind) {
-    return showMenu ? showMenu(owner, point, entries, kind) : std::nullopt;
+std::optional<UINT> StatusStrip::PresentMenu(HWND owner, POINT point, const std::vector<Entry>& entries,
+    MenuKind kind, menu_bar::PopupMaterial material) {
+    return showMenu ? showMenu(owner, point, entries, kind, material) : std::nullopt;
 }
 
-void StatusStrip::InputMenu(HWND owner, RECT anchor, HWND targetWindow) {
+void StatusStrip::InputMenu(HWND owner, RECT anchor, HWND targetWindow, menu_bar::PopupMaterial material) {
     const auto target = input_profiles::Identify(targetWindow?targetWindow:GetForegroundWindow());
     const auto profiles = input_profiles::Read(target.window);
     std::vector<Entry> entries;
@@ -75,7 +75,7 @@ void StatusStrip::InputMenu(HWND owner, RECT anchor, HWND targetWindow) {
             Role::Action, profile.checked, target.thread != 0});
     if (!entries.empty()) entries.push_back({L"", 0, Role::Separator});
     entries.push_back({Text(L"键盘设置…", L"鍵盤設定…", L"Keyboard settings…"), 1, Role::Settings});
-    const UINT id = Choose(owner, anchor, entries);
+    const UINT id = Choose(owner, anchor, entries, material);
     if (!IsWindow(owner)) return;
     if(id==2||id==3) {
         if(input_profiles::SetChineseMode(target,id==2)!=input_profiles::RequestResult::Requested)
@@ -88,11 +88,11 @@ void StatusStrip::InputMenu(HWND owner, RECT anchor, HWND targetWindow) {
         Settings(owner, L"ms-settings:regionlanguage");
 }
 
-void StatusStrip::ClockMenu(HWND owner, RECT anchor) {
+void StatusStrip::ClockMenu(HWND owner, RECT anchor, menu_bar::PopupMaterial material) {
     const UINT id = Choose(owner, anchor, {
         {DateTime(true), 0, Role::Action, false, false}, {L"", 0, Role::Separator},
         {Text(L"日期和时间…", L"日期與時間…", L"Date and time…"), 1, Role::Settings},
-        {Text(L"通知设置…", L"通知設定…", L"Notification settings…"), 2, Role::Settings}});
+        {Text(L"通知设置…", L"通知設定…", L"Notification settings…"), 2, Role::Settings}}, material);
     if (id && IsWindow(owner)) Settings(owner, id == 1 ? L"ms-settings:dateandtime" : L"ms-settings:notifications");
 }
 

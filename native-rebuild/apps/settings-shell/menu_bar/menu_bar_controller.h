@@ -1,5 +1,5 @@
 #pragma once
-#include "core/menu_bar/menu_bar.h"
+#include "platform/windows/menu_bar/menu_bar_runtime.h"
 #include <windows.h>
 #include <functional>
 #include <memory>
@@ -10,6 +10,7 @@
 namespace lume::remake {
 class MenuBarController final {
 public:
+    using PanelHandler = platform::windows::MenuBarRuntime::PanelHandler;
     // The port permits isolated transaction tests without creating system windows.
     class Runtime {
     public:
@@ -18,8 +19,8 @@ public:
             bool systemEffects, std::string_view language) = 0;
         virtual bool Apply(const menu_bar::Preferences&) = 0;
         virtual void SetLanguage(std::string_view) = 0;
-        virtual void SetWallpaperHandler(std::function<void(HWND, RECT)>) {}
-        virtual void SetWidgetHandler(std::function<void(HWND, RECT)>) {}
+        virtual void SetWallpaperHandler(PanelHandler) {}
+        virtual void SetWidgetHandler(PanelHandler) {}
         virtual void SetLaunchpadHandler(std::function<bool()>, std::function<bool(HMONITOR)>) {}
         virtual void RefreshVisibility() {}
         virtual void Shutdown() = 0;
@@ -37,8 +38,8 @@ public:
     void SetLanguage(std::string_view);
     // A click supplies the owning bar and its button in screen pixels.
     // A null bar dismisses the popup when its anchor is no longer valid.
-    void SetWallpaperHandler(std::function<void(HWND, RECT)> handler);
-    void SetWidgetHandler(std::function<void(HWND, RECT)> handler);
+    void SetWallpaperHandler(PanelHandler handler);
+    void SetWidgetHandler(PanelHandler handler);
     void SetLaunchpadHandler(std::function<bool()> available, std::function<bool(HMONITOR)> open);
     const menu_bar::Preferences& Preferences() const;
     bool Enabled() const;

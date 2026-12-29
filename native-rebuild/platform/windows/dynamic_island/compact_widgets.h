@@ -12,7 +12,6 @@ struct CompactData {
     SYSTEMTIME time{};
     std::optional<double> battery,disk;
     bool plugged=false,hasBattery=false,charging=false;
-    unsigned files=0;
     ULONGLONG powerAt=0,diskAt=0;
     void Refresh(bool needPower, bool needDisk);
 };

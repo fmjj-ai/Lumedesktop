@@ -273,11 +273,11 @@ inline constexpr Text DownloadFailure(std::string_view code, Text fallback) {
 }
 }
 inline constexpr Text IslandTerms{
-    L"灵动岛功能 消息通知 喝水 久坐 睡眠 下班 降温 QQ 微信 剪切板 文件暂存 音频播放 灵动岛组件 预览 收缩态 展开态 岛内 未加入 农历 日期 时钟 网速 电量 处理器 天气 外观 样式 大小 材质 液态 磨砂 普通 动画 打开方式 点击展开 悬停展开 悬停延迟 展开速度 收缩速度 弹动幅度 "
+    L"灵动岛功能 消息通知 喝水 久坐 睡眠 下班 降温 QQ 微信 剪切板 剪贴板历史 音频播放 灵动岛组件 预览 收缩态 展开态 岛内 未加入 农历 日期 时钟 网速 电量 处理器 天气 外观 样式 大小 材质 液态 磨砂 普通 动画 打开方式 点击展开 悬停展开 悬停延迟 展开速度 收缩速度 弹动幅度 "
     L"显示器 通知 播放弹出 空闲时自动隐藏 全屏时隐藏 显示层级 桌面层 应用上方 音乐 文件 剪贴板",
-    L"靈動島 動態島功能 訊息通知 喝水 久坐 睡眠 下班 降溫 QQ 微信 檔案暫存 音訊播放 動態島元件 預覽 收合態 展開模式 島內 未加入 農曆 日期 時鐘 網速 電量 處理器 天氣 外觀 樣式 大小 材質 液態 磨砂 一般 動畫 開啟方式 按一下展開 懸停展開 懸停延遲 展開速度 收合速度 彈動幅度 "
+    L"靈動島 動態島功能 訊息通知 喝水 久坐 睡眠 下班 降溫 QQ 微信 剪貼簿歷史 音訊播放 動態島元件 預覽 收合態 展開模式 島內 未加入 農曆 日期 時鐘 網速 電量 處理器 天氣 外觀 樣式 大小 材質 液態 磨砂 一般 動畫 開啟方式 按一下展開 懸停展開 懸停延遲 展開速度 收合速度 彈動幅度 "
     L"顯示器 通知 播放彈出 閒置時自動隱藏 全螢幕時隱藏 顯示層級 桌面層 應用程式上方 音樂 檔案 剪貼簿",
-    L"island features daily care water stand bedtime off work QQ WeChat file stash audio playback dynamic island widgets preview collapsed compact expanded in island not added lunar date clock network battery processor weather appearance notch capsule style size material liquid frosted standard glass animation expansion mode click to expand "
+    L"island features daily care water stand bedtime off work QQ WeChat clipboard history audio playback dynamic island widgets preview collapsed compact expanded in island not added lunar date clock network battery processor weather appearance notch capsule style size material liquid frosted standard glass animation expansion mode click to expand "
     L"hover to expand hover delay expand collapse speed bounce amount display screen notifications playback hide idle full screen "
     L"display layer desktop layer above applications music files clipboard"};
 inline constexpr Text GeneralTerms{

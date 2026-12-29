@@ -33,7 +33,7 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/innounp"
           # 由 Prepare-Runtime 和 Prepare-Taskbar 校验安装器和每项依赖，不执行安装器。
           Invoke-WebRequest 'https://github.com/HloongDev/Lumedesktop/releases/download/v1.2.0/LumeSetup-1.2.0.exe' -OutFile "$env:RUNNER_TEMP/LumeSetup-1.2.0.exe"
-      - name: 编译、打包并解包核验，运行启动台、灵动岛和迁移测试
+      - name: 编译、打包并解包核验，运行桌面及升级回归测试
         run: |
           $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -43,11 +43,25 @@ jobs:
           $env:VSLANG = '1033'
           ./Build.ps1 -Installer "$env:RUNNER_TEMP/LumeSetup-1.2.0.exe" -InnoUnp "$env:RUNNER_TEMP/innounp/innounp.exe"
           $bin = 'build-artifacts/native-rebuild/settings-shell'
-          $tests = @('lume-island-tools-session-test', 'lume-island-notification-session-test', 'lume-remake-island-test', 'lume-remake-dock-test', 'lume-island-anchor-test', 'lume-launchpad-fullscreen-test', 'lume-remake-upgrade-startup-test', 'lume-remake-user-storage-test', 'lume-remake-upgrade-profile-test')
-          cmake --build $bin --target $tests
+          # 这三个灵动岛测试的 CTest 名与构建目标同名，其余目标比测试名多一个 -test。
+          $islandTests = @('lume-island-tools-session-test', 'lume-island-notification-session-test', 'lume-island-anchor-test')
+          $tests = @(
+            'lume-remake-island', 'lume-remake-dock', 'lume-launchpad-fullscreen',
+            'lume-menu-bar-preferences', 'lume-menu-bar-runtime', 'lume-remake-context-menu',
+            'lume-remake-upgrade-startup', 'lume-remake-user-storage', 'lume-remake-upgrade-profile'
+          )
+          $targets = $islandTests + ($tests | ForEach-Object { "$_-test" })
+          # 组件库的完整视觉用例需要真实图形桌面；云端编译它，材质请求与几何由上下文菜单测试验证。
+          cmake --build $bin --target $targets lume-widget-gallery-test 2>&1 | Tee-Object -FilePath "$bin/tests-build.log"
           if ($LASTEXITCODE) { throw '单元测试编译失败。' }
-          ctest --test-dir $bin --output-on-failure --no-tests=error -R '^lume-(island-(tools|notification)-session-test|island-anchor-test|remake-(dock|island|upgrade-startup|upgrade-profile|user-storage)|launchpad-fullscreen)$'
-          if ($LASTEXITCODE) { throw '回归测试失败。' }
+          $pattern = '^(' + (($islandTests + $tests) -join '|') + ')$'
+          ctest --test-dir $bin --output-on-failure --no-tests=error -R $pattern 2>&1 | Tee-Object -Variable testLog
+          if ($LASTEXITCODE) {
+            $testLog | Select-String 'Failed|FAIL |Timeout|Exception' -Context 0,1 | Select-Object -First 5 |
+              ForEach-Object { Write-Output "::error::$($_.Line) $($_.Context.PostContext)" }
+            throw '回归测试失败。'
+          }
+          $testLog | Select-String 'tests passed|Skipped' | ForEach-Object { $_.Line >> $env:GITHUB_STEP_SUMMARY }
           try {
             ./native-rebuild/tests/scripts/test-inplace-install.ps1
             '通过：拒绝未确认的替换与异地安装、原位升级、重复安装、保留数据和快捷方式检查。' >> $env:GITHUB_STEP_SUMMARY
@@ -67,7 +81,7 @@ jobs:
           Copy-Item -LiteralPath $report.installer -Destination $out
           "$($report.sha256)  $(Split-Path $report.installer -Leaf)" | Set-Content "$out/SHA256SUMS.txt" -Encoding ascii
           "portable=$($report.stage)" >> $env:GITHUB_ENV
-          "Windows x64 · $($report.payloadFiles) 个文件 · SHA-256: $($report.sha256)" >> $env:GITHUB_STEP_SUMMARY
+          "Windows x64 · $($report.payloadFiles) 个文件 · 图标 $($report.brandIconFrames) 帧全部匹配 · SHA-256: $($report.sha256)" >> $env:GITHUB_STEP_SUMMARY
       - name: 上传安装版
         uses: actions/upload-artifact@v4
         with:
@@ -85,5 +99,6 @@ jobs:
       - name: 输出编译错误摘要
         if: failure()
         run: |
-          Get-ChildItem build-artifacts/native-rebuild/package-remake/*/*.log -ErrorAction SilentlyContinue |
-            ForEach-Object { Select-String -LiteralPath $_.FullName -Pattern 'error |FAILED:|fatal error|Error on line' | Select-Object -First 20 }
+          Get-ChildItem build-artifacts/native-rebuild/package-remake/*/*.log,build-artifacts/native-rebuild/settings-shell/tests-build.log -ErrorAction SilentlyContinue |
+            Select-String -Pattern 'error [A-Z]+[0-9]+|fatal error|Error on line' | Select-Object -First 8 |
+            ForEach-Object { Write-Output "::error::$($_.Line)" }

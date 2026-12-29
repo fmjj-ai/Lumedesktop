@@ -2,6 +2,7 @@
 #include "apps/shell/dynamic_island_session.h"
 #include "platform/windows/dynamic_island/island_preview.h"
 #include "platform/windows/dynamic_island/island_tools_data.h"
+#include "platform/windows/lume_window_ids.h"
 #include "core/dynamic_island/expanded_widgets.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include <objbase.h>
@@ -23,6 +24,12 @@ namespace layer = lume::platform::windows::window_layer;
 
 void Check(bool condition, const char* why) {
     if (!condition) throw std::runtime_error(why);
+}
+
+void CheckNoFileDrop(HWND hwnd) {
+    Check(!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_ACCEPTFILES) &&
+          !GetPropW(hwnd, L"OleDropTargetInterface") && !GetPropW(hwnd, lume::window_ids::FileDropProp),
+          "the island is not a file target for Shell drops, OLE or the desktop organizer");
 }
 
 // Simulate another process holding the temporary file. The adapter's cleanup
@@ -71,7 +78,7 @@ void CheckMedia(const fs::path& root) {
     media.canSeek = media.positionKnown = true;
     shell::DynamicIslandSessionOptions options;
     options.preferencesPath = (root / "media.json").u8string();
-    options.toolsDefaults.clipboardEnabled = options.toolsDefaults.stashEnabled = false;
+    options.toolsDefaults.clipboardEnabled = false;
     options.displayDefaults.topmost = options.displayDefaults.compactCanvas = true;
     options.displayDefaults.hideFullscreen = options.displayDefaults.autoHide = false;
     int controls = 0, seeks = 0;
@@ -509,9 +516,9 @@ void Scenario(const fs::path& root) {
     }), "island composes a visible frame");
 
     const auto initial = island.Features();
-    Check(!initial.toolsLoadFailed && !initial.tools.clipboardEnabled && !initial.tools.stashEnabled &&
-          initial.tools.clipboardLimit == 100 && !(GetWindowLongPtrW(first, GWL_EXSTYLE) & WS_EX_ACCEPTFILES),
-          "fresh remake keeps history and file drops off until explicitly enabled");
+    Check(!initial.toolsLoadFailed && !initial.tools.clipboardEnabled && initial.tools.clipboardLimit == 100,
+          "fresh remake keeps clipboard history off until explicitly enabled");
+    CheckNoFileDrop(first);
     const auto& initialNotices = initial.notices;
     Check(initialNotices.updateEnabled && initialNotices.messagesQQ && initialNotices.messagesWeChat &&
           initialNotices.messagePreview && !initialNotices.waterEnabled && !initialNotices.weatherRain,
@@ -768,7 +775,7 @@ void Scenario(const fs::path& root) {
             std::ofstream output(displayFile, std::ios::binary | std::ios::trunc);
             output << R"({"version":1,"expandedLayout":)" << lume::dynamic_island::EncodeExpandedLayout(layout)
                    << R"(,"countdownStyle":"violet","countdownTitle":"Anniversary","countdownDate":24000)"
-                   << R"(,"leftWidget":"none","rightWidget":"date"})";
+                   << R"(,"leftWidget":"files","rightWidget":"date"})";
             Check(output.good(), "write a prior-version layout with saved countdown preferences");
         }
         Check(initialize() && island.Running() && island.Display().expandedWidgets == layout,
@@ -777,9 +784,9 @@ void Scenario(const fs::path& root) {
     reopenLegacy({Expanded::Countdown});
     Check(island.PreviewDisplay().expandedWidgets.empty(),
           "a countdown-only layout stays empty instead of showing a music placeholder");
-    Check(island.Display().rightWidget == lume::dynamic_island::CompactWidget::Date &&
-          island.PreviewDisplay().rightWidget == lume::dynamic_island::CompactWidget::Date,
-          "a prior-version right-only compact slot remains selected");
+    Check(island.Display().leftWidget == Compact::None && island.Display().rightWidget == Compact::Date &&
+          island.PreviewDisplay().leftWidget == Compact::None && island.PreviewDisplay().rightWidget == Compact::Date,
+          "a retired file counter is ignored without shifting the other compact slot");
     reopenLegacy({Expanded::Focus, Expanded::Clock, Expanded::Countdown, Expanded::Music});
     const std::vector<Expanded> visible{Expanded::Clock, Expanded::Music};
     Check(island.PreviewDisplay().expandedWidgets == visible,
@@ -816,18 +823,19 @@ void Scenario(const fs::path& root) {
     island.Shutdown();
     Check(initialize() && island.Display().expandedWidgets.empty(),
           "an explicitly saved empty layout remains empty after restart");
-    auto settings=island.Features().tools;
-    settings.stashEnabled=true;
-    settings.history.clearOnExit=true;
-    Check(island.SaveTools(settings),"opt in to file stash and save clear-on-exit");
     Check(island.SetEnabled(false) && stopped(), "saved-layout checks leave the island disabled");
+    {
+        std::ofstream output(root / "dynamic-island.json.tools-settings", std::ios::binary | std::ios::trunc);
+        output << R"({"version":1,"preferences":{"clipboardEnabled":false,"stashEnabled":true,"clipboardLimit":64,)"
+               << R"("history":{"days":30,"order":0,"clearOnExit":true,"text":true,"links":true,"images":false,"files":true}}})";
+        Check(output.good(), "write v1 preferences with the retired file switch on");
+    }
     const auto file=root / "dynamic-island.json.tools";
     using namespace lume::platform::windows;
     std::uint64_t lockedId;
     {
         IslandToolsData model(file);
         IslandClip clip;clip.text=L"locked exit fixture";
-        model.files.push_back(prefs.wstring());
         Check(model.Remember(clip),"seed private history");
         lockedId=model.history.front()->id;
         Check(model.ToggleClipLock(lockedId),"lock a private entry");
@@ -835,24 +843,25 @@ void Scenario(const fs::path& root) {
         Check(model.Remember(clip),"seed an ordinary entry");model.Flush();
     }
     Check(island.SetEnabled(true) && island.Features().historyCount==2,"restore history before exit");
-    const auto restored = island.Features().tools;
-    Check(!restored.clipboardEnabled && restored.stashEnabled &&
-          (GetWindowLongPtrW(island.Handle(), GWL_EXSTYLE) & WS_EX_ACCEPTFILES),
-          "saved file stash opt-in restores file drops without enabling clipboard history");
+    const auto restored = island.Features();
+    Check(!restored.toolsLoadFailed && !restored.tools.clipboardEnabled && restored.tools.clipboardLimit==64 &&
+          restored.tools.history.clearOnExit && restored.tools.history.files && !restored.tools.history.images,
+          "a v1 file opt-in retains the independent clipboard settings");
+    CheckNoFileDrop(island.Handle());
     Check(island.SetEnabled(false) && IslandToolsData(file).history.size()==2,"toggling off is not exit");
     island.Shutdown();
     {
         IslandToolsData model(file);
-        Check(model.history.size()==1&&model.history.front()->id==lockedId&&model.history.front()->locked&&
-            model.files.size()==1,"exit while disabled preserves locked history and file stash");
+        Check(model.history.size()==1&&model.history.front()->id==lockedId&&model.history.front()->locked,
+            "exit while disabled preserves locked history");
         IslandClip clip;clip.text=L"another fixture";
         Check(model.Remember(clip),"seed ordinary entry again");model.Flush();
     }
     Check(initialize() && island.SetEnabled(true) && island.Features().historyCount==2,"restore for enabled exit");
     island.Shutdown();
     const IslandToolsData model(file);
-    Check(model.history.size()==1&&model.history.front()->id==lockedId&&model.history.front()->locked&&
-        model.files.size()==1,"exit while enabled also preserves locked history and file stash");
+    Check(model.history.size()==1&&model.history.front()->id==lockedId&&model.history.front()->locked,
+        "exit while enabled also preserves locked history");
 }
 }  // namespace
 

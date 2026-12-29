@@ -6,7 +6,6 @@
 namespace lume::shell {
 struct IslandToolsSettings {
     bool clipboardEnabled = true;
-    bool stashEnabled = true;
     int clipboardLimit = 20;
     dynamic_island::ClipboardPolicy history{};
 };

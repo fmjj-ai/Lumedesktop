@@ -177,7 +177,25 @@ void CheckLaunchpadReturnFrame(bool transparent) {
     dock.Stop();
 }
 
+void CheckDockBrandIcons() {
+    using dock::Kind;
+    using shell::UsesDockBrandIcon;
+    const std::string host = R"(D:\lume\LumeShell.exe)";
+    Check(UsesDockBrandIcon({Kind::Lume}, host), "the built-in slot uses the embedded icon");
+    for (const auto kind : {Kind::Running, Kind::Window}) {
+        Check(UsesDockBrandIcon({kind, host}, host), "manager icons and thumbnail badges use the embedded icon");
+        Check(!UsesDockBrandIcon({kind, R"(D:\portable\LumeShell.exe)"}, host),
+              "another copy with the same file name keeps its own icon");
+        Check(!UsesDockBrandIcon({kind}, {}), "empty paths do not identify the manager");
+    }
+    dock::Item shortcut{Kind::Pinned, R"(D:\Desktop\OrbitDesk.lnk)"};
+    shortcut.target = shortcut.runningProgram = host;
+    Check(!UsesDockBrandIcon(shortcut, host) && !UsesDockBrandIcon({Kind::Pinned, host}, host),
+          "explicit pins keep their Shell artwork even when the manager is running");
+}
+
 void Scenario() {
+    CheckDockBrandIcons();
     Files files;
     const auto path = (std::filesystem::temp_directory_path() /
         ("lume-remake-dock-" + std::to_string(GetCurrentProcessId())) / "dock.json").u8string();

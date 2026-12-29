@@ -1,4 +1,5 @@
 #include "apps/settings-shell/ui/context_menu.h"
+#include "apps/settings-shell/menu_bar/popup_material.h"
 #include "apps/settings-shell/ui/settings_canvas.h"
 #include "apps/settings-shell/widgets/widget_popover_art.h"
 #include "platform/windows/material/widget_material_runtime.h"
@@ -99,9 +100,10 @@ class ContextMenu final {
     };
 public:
     ContextMenu(HWND owner, POINT point, const Entries& entries, std::string_view language,
-        const SettingsCanvas* host, bool applicationScope, bool translate, ContextMenuAppearance appearance)
+        const SettingsCanvas* host, bool applicationScope, bool translate, ContextMenuAppearance appearance,
+        menu_bar::PopupMaterial material)
         : owner_(owner), point_(point), entries_(entries), language_(language), host_(host),
-          appearance_(appearance), applicationScope_(applicationScope), translate_(translate) {}
+          appearance_(appearance), material_(material), applicationScope_(applicationScope), translate_(translate) {}
 
     std::optional<UINT> Run() {
         if (!IsWindow(owner_) || entries_.empty()) return {};
@@ -171,10 +173,13 @@ public:
         Finish(0, true);
     }
 
-    std::optional<LumeMaterialStatus> InspectMaterial(HWND window) const {
-        for (const auto& level : levels_)
-            if (level->hwnd == window && UseMaterial(*level))
-                return level->material.Status();
+    std::optional<ContextMenuMaterial> InspectMaterial(HWND window) const {
+        for (const auto& level : levels_) {
+            if (level->hwnd != window || !DesktopStatus()) continue;
+            ContextMenuMaterial result{material_, std::nullopt};
+            if (UseMaterial(*level)) result.lease = level->material.Status();
+            return result;
+        }
         return {};
     }
 
@@ -216,13 +221,7 @@ private:
     }
     bool UpdateMaterial(Level& level, float opacity, float zoom) {
         using namespace platform::windows;
-        LumeMaterialParameters parameters{};
-        parameters.size = sizeof(parameters);
-        parameters.owner = level.hwnd;
-        parameters.frosted = 1;
-        parameters.opticalProfile = 1;
-        parameters.studioScope = glass_scope::Dock;
-        parameters.lightForeground = 1;
+        auto parameters = popup_material::Menu(level.hwnd, material_);
         parameters.cornerRadius = 6.f * zoom;
         if (zoom != 1.f) {
             // The D2D content and the input mask already use the transform.
@@ -936,6 +935,7 @@ private:
     const std::string language_;
     const SettingsCanvas* host_ = nullptr;
     ContextMenuAppearance appearance_ = ContextMenuAppearance::Settings;
+    const menu_bar::PopupMaterial material_;
     Microsoft::WRL::ComPtr<IDWriteFactory> writeFactory_;
     std::vector<std::unique_ptr<Level>> levels_;
     std::size_t pendingDepth_ = 0;
@@ -950,16 +950,16 @@ private:
 
 std::optional<UINT> TrackContextMenu(HWND owner, POINT position, const Entries& entries,
     std::string_view language, const SettingsCanvas* host, bool applicationScope,
-    bool translateWidgetRoles, ContextMenuAppearance appearance) {
+    bool translateWidgetRoles, ContextMenuAppearance appearance, menu_bar::PopupMaterial material) {
     if (activeMenu) activeMenu->Cancel();
-    ContextMenu menu(owner, position, entries, language, host, applicationScope, translateWidgetRoles, appearance);
+    ContextMenu menu(owner, position, entries, language, host, applicationScope, translateWidgetRoles, appearance, material);
     return menu.Run();
 }
 
 void CancelContextMenus() {
     if (activeMenu) activeMenu->Cancel();
 }
-std::optional<LumeMaterialStatus> InspectContextMenuMaterial(HWND window) {
-    return activeMenu ? activeMenu->InspectMaterial(window) : std::optional<LumeMaterialStatus>{};
+std::optional<ContextMenuMaterial> InspectContextMenuMaterial(HWND window) {
+    return activeMenu ? activeMenu->InspectMaterial(window) : std::nullopt;
 }
 }

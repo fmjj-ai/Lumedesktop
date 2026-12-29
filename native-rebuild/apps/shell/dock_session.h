@@ -12,9 +12,17 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace lume::shell {
 enum class DockSettingsSection { Appearance, Animation };
+
+// 运行项由会话注入已规范化的可执行文件全路径。固定项即使指向本程序也保留自定义图标。
+inline bool UsesDockBrandIcon(const dock::Item& item, std::string_view executable) {
+    return item.kind == dock::Kind::Lume ||
+        ((item.kind == dock::Kind::Running || item.kind == dock::Kind::Window) &&
+         !executable.empty() && item.path == executable);
+}
 
 struct NowPlaying {
     std::string app;  // AppUserModelID of the playing program (often its exe name)

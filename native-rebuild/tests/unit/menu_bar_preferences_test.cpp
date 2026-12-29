@@ -8,6 +8,7 @@ namespace {
 using menu_bar::Preferences;
 using menu_bar::LoadState;
 using menu_bar::Material;
+using menu_bar::PopupMaterial;
 void Check(bool value, const char* why) { if (!value) throw std::runtime_error(why); }
 struct Files final : settings::IFileStore {
     std::map<std::string, std::string> entries;
@@ -32,7 +33,8 @@ struct Files final : settings::IFileStore {
 void Codec() {
     const Preferences defaults;
     Check(defaults.enabled && defaults.allDisplays && defaults.applicationMenus && defaults.wallpaperShortcut &&
-        defaults.reserveWorkArea && defaults.hideFullscreen && defaults.material == Material::Frosted,
+        defaults.reserveWorkArea && defaults.hideFullscreen && defaults.material == Material::Frosted &&
+        defaults.Popup() == PopupMaterial::Frosted,
         "new profiles enable the top bar and use the frosted appearance");
     for (unsigned bits = 0; bits < 128; ++bits) for (const auto material :
         {Material::Automatic, Material::Transparent, Material::Frosted, Material::Liquid}) {
@@ -40,6 +42,8 @@ void Codec() {
         Preferences out;
         Check(menu_bar::Decode(menu_bar::Encode(original), out) && out == original,
             "every independent switch and material survives a version-4 round trip");
+        Check(out.Popup() == (material == Material::Liquid ? PopupMaterial::Liquid : PopupMaterial::Frosted),
+            "only an explicit liquid setting requests liquid popups after reload");
     }
     auto doc = nlohmann::json::parse(menu_bar::Encode({}));
     const auto reject = [&](const std::string& text) {
@@ -84,7 +88,7 @@ void Codec() {
         legacy["preferences"].erase("wallpaperShortcut"); legacy["preferences"].erase("widgetShortcut");
         legacy["version"] = 1; legacy["preferences"].erase("material");
         Preferences migrated{true,true,true,true,true,Material::Transparent};
-        Check(menu_bar::Decode(legacy.dump(), migrated) && migrated == old,
+        Check(menu_bar::Decode(legacy.dump(), migrated) && migrated == old && migrated.Popup() == PopupMaterial::Frosted,
             "version 1 retains all five explicit booleans and migrates to automatic material");
         legacy["preferences"]["material"] = "automatic"; reject(legacy.dump());
         legacy["preferences"].erase("material"); legacy["preferences"]["enabled"] = 0; reject(legacy.dump());

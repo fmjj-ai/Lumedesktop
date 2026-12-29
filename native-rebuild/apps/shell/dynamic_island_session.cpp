@@ -145,7 +145,7 @@ struct DynamicIslandSession::Impl {
         const auto path=std::filesystem::u8path(options.preferencesPath);
         tools=std::make_shared<IslandToolsData>(!f&&path.is_absolute()?std::filesystem::path(path.wstring()+L".tools"):std::filesystem::path{});
         const auto& toolSettings=toolsPreferences.Snapshot();
-        tools->ApplyPreferences(toolSettings.clipboardEnabled,toolSettings.stashEnabled,static_cast<std::size_t>(toolSettings.clipboardLimit),toolSettings.history);
+        tools->ApplyPreferences(toolSettings.clipboardEnabled,static_cast<std::size_t>(toolSettings.clipboardLimit),toolSettings.history);
         toolsError=toolsPreferences.Error();
         tools->onChanged=[this]{ToolsChanged();};
         LoadRemoteMessageState();
@@ -554,8 +554,8 @@ struct DynamicIslandSession::Impl {
         }
         const auto& p=toolsPreferences.Snapshot();
         const Json state{{"version",1},{"type","island-tools-state"},
-            {"preferences",{{"clipboardEnabled",p.clipboardEnabled},{"stashEnabled",p.stashEnabled},{"clipboardLimit",p.clipboardLimit}}},
-            {"revision",toolsRevision},{"items",std::move(items)},{"stashCount",tools->files.size()},
+            {"preferences",{{"clipboardEnabled",p.clipboardEnabled},{"clipboardLimit",p.clipboardLimit}}},
+            {"revision",toolsRevision},{"items",std::move(items)},
             {"result",result},{"saved",saved},{"error",toolsError}};
         const auto encoded=state.dump(-1,' ',true);return {encoded.begin(),encoded.end()};
     }
@@ -624,7 +624,6 @@ struct DynamicIslandSession::Impl {
             auto next=toolsPreferences.Snapshot();
             const auto key=message["key"].get<std::string>();const auto& value=message["value"];
             if(key=="clipboardEnabled"&&value.is_boolean())next.clipboardEnabled=value.get<bool>();
-            else if(key=="stashEnabled"&&value.is_boolean())next.stashEnabled=value.get<bool>();
             else if(key=="clipboardLimit"&&value.is_number_integer()&&value>=1&&value<=1000)next.clipboardLimit=value.get<int>();
             else return invalid();
             const bool saved=SaveTools(next);
@@ -646,7 +645,7 @@ struct DynamicIslandSession::Impl {
         ++toolsRevision;
         if(!toolsPreferences.Commit(next)){toolsError=toolsPreferences.Error();return false;}
         toolsError.clear();toolsApplying=true;
-        tools->ApplyPreferences(next.clipboardEnabled,next.stashEnabled,static_cast<std::size_t>(next.clipboardLimit),next.history);
+        tools->ApplyPreferences(next.clipboardEnabled,static_cast<std::size_t>(next.clipboardLimit),next.history);
         EachWindow([](auto& target){target.RefreshTools();});toolsApplying=false;
         return true;
     }
@@ -1323,7 +1322,6 @@ IslandFeatureState DynamicIslandSession::Features() const {
     state.toolsLoadFailed = s.toolsPreferences.Error() == "load";
     state.qq = s.lastReceiverState.qq;
     state.wechat = s.lastReceiverState.wechat;
-    state.stashCount = s.tools->files.size();
     state.historyCount = s.tools->history.size();
     return state;
 }

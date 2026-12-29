@@ -28,11 +28,11 @@ public:
     }
     bool Apply(const menu_bar::Preferences& p) override { return runtime_.Apply(p); }
     void SetLanguage(std::string_view value) override { runtime_.SetLanguage(value); }
-    void SetWallpaperHandler(std::function<void(HWND, RECT)> handler) override {
+    void SetWallpaperHandler(MenuBarController::PanelHandler handler) override {
         wallpaperHandler_ = std::move(handler);
         runtime_.SetWallpaperHandler(wallpaperHandler_);
     }
-    void SetWidgetHandler(std::function<void(HWND, RECT)> handler) override {
+    void SetWidgetHandler(MenuBarController::PanelHandler handler) override {
         widgetHandler_ = std::move(handler);
         runtime_.SetWidgetHandler(widgetHandler_);
     }
@@ -51,8 +51,8 @@ public:
     std::string Error() const override { return runtime_.Error(); }
     std::vector<HWND> Handles() const override { return runtime_.Handles(); }
 private:
-    std::function<void(HWND, RECT)> wallpaperHandler_;
-    std::function<void(HWND, RECT)> widgetHandler_;
+    MenuBarController::PanelHandler wallpaperHandler_;
+    MenuBarController::PanelHandler widgetHandler_;
     std::function<bool()> launchpadAvailable_;
     std::function<bool(HMONITOR)> openLaunchpad_;
     platform::windows::MenuBarRuntime runtime_;
@@ -120,10 +120,10 @@ void MenuBarController::SetLanguage(std::string_view language) {
     self.language = language == "en" || language == "zh-TW" ? std::string(language) : "zh-CN";
     self.runtime->SetLanguage(self.language);
 }
-void MenuBarController::SetWallpaperHandler(std::function<void(HWND, RECT)> handler) {
+void MenuBarController::SetWallpaperHandler(PanelHandler handler) {
     impl_->runtime->SetWallpaperHandler(std::move(handler));
 }
-void MenuBarController::SetWidgetHandler(std::function<void(HWND, RECT)> handler) {
+void MenuBarController::SetWidgetHandler(PanelHandler handler) {
     impl_->runtime->SetWidgetHandler(std::move(handler));
 }
 void MenuBarController::SetLaunchpadHandler(std::function<bool()> available, std::function<bool(HMONITOR)> open) {

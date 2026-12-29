@@ -49,17 +49,14 @@ public:
     explicit IslandToolsData(std::filesystem::path file={});
     ~IslandToolsData();
     std::deque<std::shared_ptr<const IslandClip>> history;
-    std::vector<std::wstring> files;
-    // Optional host port; production uses the disposable Shell helper.
-    std::function<void(const std::wstring&)> openFile;
     // UI-thread observer; disk workers only persist immutable snapshots.
     std::function<void()> onChanged;
     DWORD selfCopySequence=0,recordedSequence=0;
-    bool clipboardEnabled=true,stashEnabled=true;
+    bool clipboardEnabled=true;
     std::size_t clipboardLimit=IslandClipboardLimit;
     using Policy = dynamic_island::ClipboardPolicy;
     Policy policy;
-    void ApplyPreferences(bool clipboard,bool stash,std::size_t limit, Policy next = {});
+    void ApplyPreferences(bool clipboard,std::size_t limit, Policy next);
     bool Accepts(const IslandClip&) const;
     bool MarkUsed(std::uint64_t id);
     bool Expire();
@@ -73,7 +70,6 @@ public:
     std::size_t LockedCount() const;
     std::size_t ClipIndex(std::uint64_t id) const;
     bool ClipboardFull() const {return clipboardFull_;}
-    void Changed();
     void Flush();
 private:
     struct Storage;
@@ -84,6 +80,6 @@ private:
     bool TrimHistory();
     void SortHistory();
     bool RemoveExpired();
-    void Changed(IslandClip* image);
+    void Changed(IslandClip* image=nullptr);
 };
 }

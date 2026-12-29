@@ -47,7 +47,7 @@ void CheckMenuBarOverlap() {
     const auto instance = GetModuleHandleW(nullptr);
     IslandWindow island(instance, [](dynamic_island::Action){}, []{ return true; });
     auto tools = std::make_shared<IslandToolsData>();
-    tools->clipboardEnabled = tools->stashEnabled = false;
+    tools->clipboardEnabled = false;
     island.SetToolsData(tools);
     MONITORINFO screen{sizeof(screen)};
     Check(GetMonitorInfoW(MonitorFromPoint({0,0}, MONITOR_DEFAULTTOPRIMARY), &screen), "read primary screen");
@@ -95,7 +95,7 @@ void CheckMenuBarOverlap() {
 void CheckCompactPlayback() {
     IslandWindow window(GetModuleHandleW(nullptr),[](dynamic_island::Action){},[]{return true;});
     auto tools=std::make_shared<IslandToolsData>();
-    tools->clipboardEnabled=tools->stashEnabled=false;
+    tools->clipboardEnabled=false;
     window.SetToolsData(tools);
     IslandDisplay display;
     display.topmost=true;display.autoHide=false;display.hideFullscreen=false;
@@ -116,13 +116,19 @@ void CheckCompactPlayback() {
     Check(render(false)==date,"pausing restores the selected readout");
     display.compactPlayback=false;
     Check(window.SetDisplay(display) && render(true)==date,"compact playback opt-out keeps the readout");
-    // 从非首页重建窗口后，折叠状态的通知仍应占用整个胶囊。
-    tools->stashEnabled=true;
     window.Expand(true);
     window.Settle();
-    SendMessageW(window.Handle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
-    window.Settle();
-    Check(window.Page()==IslandPage::Files,"select the files page before recreating the island");
+    const auto turnPage=[&](UINT message){
+        SendMessageW(window.Handle(),message,MAKEWPARAM(0,WHEEL_DELTA),0);
+        window.Settle();
+        return window.Page();
+    };
+    Check(turnPage(WM_MOUSEHWHEEL)==IslandPage::Music,"without clipboard history only the home page remains");
+    tools->clipboardEnabled=true;
+    window.RefreshTools();
+    Check(turnPage(WM_MOUSEHWHEEL)==IslandPage::Clipboard && turnPage(WM_MOUSEHWHEEL)==IslandPage::Music &&
+          turnPage(WM_MOUSEWHEEL)==IslandPage::Clipboard,"the wheel cycles directly between home and clipboard in both directions");
+    // 从非首页重建窗口后，折叠状态的通知仍应占用整个胶囊。
     window.Stop();
     Check(window.Start(prefs,display) && !window.Expanded(),"restart the island collapsed");
     int starts=0, activations=0;
@@ -153,7 +159,7 @@ bool Scenario(bool music, IslandSize panel, unsigned scale, IslandShape shape) {
             pressed.push_back(action);
     });
     auto tools = std::make_shared<IslandToolsData>();
-    tools->clipboardEnabled = tools->stashEnabled = false;
+    tools->clipboardEnabled = false;
     window.SetToolsData(tools);
     IslandDisplay display;
     display.compactCanvas = true;

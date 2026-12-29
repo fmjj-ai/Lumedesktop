@@ -4,9 +4,11 @@
 #include "platform/windows/text_util.h"
 #include "vendor/nlohmann/json.hpp"
 #include <objbase.h>
+#include <wincrypt.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <vector>
@@ -205,27 +207,28 @@ void Preferences() {
     Files files;files.values["island.json"]="main settings remain separate";
     shell::IslandToolsPreferences preferences(files,"island.json");
     Check(files.writes==0&&preferences.Snapshot().clipboardLimit==20&&preferences.Error().empty(),"fresh tools settings are read-only defaults");
-    const shell::IslandToolsSettings next{false,false,1000};
+    const shell::IslandToolsSettings next{false,1000};
     Check(preferences.Commit(next),"all settings atomically save");
     const auto original=files.values["island.json.tools-settings"];
     Check(files.values["island.json"]=="main settings remain separate"&&!files.Exists("island.json.tools-settings.tmp"),"tools save neither touches main preferences nor leaves a temporary file");
     for(bool rename:{false,true}) {
         files.failWrite=!rename;files.failRename=rename;
-        Check(!preferences.Commit({true,true,1})&&preferences.Snapshot().clipboardLimit==1000&&
+        Check(!preferences.Commit({true,1})&&preferences.Snapshot().clipboardLimit==1000&&
             !preferences.Snapshot().clipboardEnabled&&preferences.Error()=="save"&&
             files.values["island.json.tools-settings"]==original&&!files.Exists("island.json.tools-settings.tmp"),"write and rename failures preserve confirmed settings and source");
     }
     files.failWrite=files.failRename=false;
-    Check(!preferences.Commit({true,true,0})&&!preferences.Commit({true,true,1001}),"native preference storage independently rejects capacity bounds");
+    Check(!preferences.Commit({true,0})&&!preferences.Commit({true,1001}),"native preference storage independently rejects capacity bounds");
     shell::IslandToolsPreferences reopened(files,"island.json");
-    Check(files.lastLimit==1024&&reopened.Snapshot().clipboardLimit==1000&&!reopened.Snapshot().stashEnabled,"bounded preferences reload preserves the confirmed choices");
+    Check(files.lastLimit==1024&&reopened.Snapshot().clipboardLimit==1000&&!reopened.Snapshot().clipboardEnabled,"bounded preferences reload preserves the confirmed choices");
     for(const auto& invalid:std::vector<std::string>{"{}","null",std::string(1025,'x'),
+        R"({"version":1,"preferences":{"clipboardEnabled":false,"stashEnabled":1,"clipboardLimit":20}})",
         R"({"version":1,"preferences":{"clipboardEnabled":false,"stashEnabled":true,"clipboardLimit":0}})",
         R"({"version":1,"preferences":{"clipboardEnabled":false,"stashEnabled":true,"clipboardLimit":20,"extra":1}})",
         R"({"version":1.0,"preferences":{"clipboardEnabled":false,"stashEnabled":true,"clipboardLimit":20}})"}) {
         files.values["bad.json.tools-settings"]=invalid;const auto writes=files.writes;
         shell::IslandToolsPreferences bad(files,"bad.json");
-        Check(bad.Error()=="load"&&bad.Snapshot().clipboardEnabled&&bad.Snapshot().stashEnabled&&bad.Snapshot().clipboardLimit==20&&
+        Check(bad.Error()=="load"&&bad.Snapshot().clipboardEnabled&&bad.Snapshot().clipboardLimit==20&&
             files.writes==writes&&files.values["bad.json.tools-settings"]==invalid,"malformed settings use complete defaults without replacing the original file");
     }
 }
@@ -233,7 +236,11 @@ void Commands() {
     Files files;shell::DynamicIslandSessionOptions options;options.preferencesPath="mock-island.json";
     shell::DynamicIslandSession session(GetModuleHandleW(nullptr),options,&files);
     auto state=Snapshot(session);const auto defaults=state["preferences"];
-    Check(state.size()==9&&state["type"]=="island-tools-state"&&state["items"].empty()&&state["stashCount"]==0&&state["revision"]==0,"initial bridge snapshot matches the exact tools contract");
+    Check(state.size()==8&&state["type"]=="island-tools-state"&&state["items"].empty()&&!state.contains("stashCount")&&
+        state["revision"]==0&&defaults==Json{{"clipboardEnabled",true},{"clipboardLimit",20}},"the tools bridge exposes only clipboard settings");
+    state=Set(session,"stashEnabled",true);
+    Check(state["error"]=="invalid"&&state["saved"]==false&&state["preferences"]==defaults&&files.writes==0,
+        "the retired file switch cannot be re-enabled by a bridge command");
     Check(!session.HandleTools(L"{\"scope\":\"other\"}")&&!session.HandleTools(std::wstring(1025,L'x')),"foreign and oversized input is ignored");
     for(const Json& value:std::vector<Json>{0,1001,2.5,"10",true,Json::number_unsigned_t(-1)}) {
         state=Set(session,"clipboardLimit",value);
@@ -242,7 +249,7 @@ void Commands() {
     state=Set(session,"clipboardLimit",1000);Check(state["saved"]==true&&state["preferences"]["clipboardLimit"]==1000,"bridge applies the maximum supported capacity");
     state=Set(session,"clipboardEnabled",false);Check(state["saved"]==true&&state["preferences"]["clipboardEnabled"]==false,"clipboard opt-out is confirmed");
     files.failRename=true;const auto confirmed=state["preferences"];
-    state=Set(session,"stashEnabled",false);Check(state["result"]=="applied"&&state["error"]=="save"&&state["saved"]==false&&state["preferences"]==confirmed,"failed bridge save leaves runtime preferences unchanged");
+    state=Set(session,"clipboardEnabled",true);Check(state["result"]=="applied"&&state["error"]=="save"&&state["saved"]==false&&state["preferences"]==confirmed,"failed bridge save leaves runtime preferences unchanged");
     files.failRename=false;
     for(const char* action:{"copy","remove"}) {
         state=Send(session,{{"action",action},{"id","18446744073709551615"}});
@@ -275,9 +282,12 @@ void ClipboardPolicy() {
     shell::IslandToolsPreferences previous(files,"previous.json",defaults);
     const auto migrated=previous.Snapshot();
     Check(!migrated.clipboardEnabled && migrated.clipboardLimit==48 && migrated.history.days==7 &&
-          !migrated.history.links && previous.Error().empty(),"migrate old switches without losing saved settings");
+          !migrated.history.links && migrated.history.files && previous.Error().empty() && files.writes==0,
+          "migrate old switches without losing saved settings or writing at load");
+    Check(previous.Commit(migrated) && Json::parse(files.values["previous.json.tools-settings"])["preferences"]["stashEnabled"]==false,
+          "a normal v1 save writes the retired file switch as false");
     auto next=prefs.Snapshot();
-    Check(next.clipboardLimit==200 && !next.stashEnabled && next.history.days==0,"preserve legacy capacity and opt-outs");
+    Check(next.clipboardLimit==200 && next.clipboardEnabled && next.history.days==0,"preserve legacy capacity and opt-outs");
     auto& policy=next.history;
     policy.days=7;policy.links=false;policy.images=false;policy.files=false;policy.clearOnExit=true;
     policy.order=Policy::Order::MostUsed;
@@ -290,7 +300,7 @@ void ClipboardPolicy() {
     Check(tools.Remember(clip),"first record");
     const auto first=tools.history.front()->id;
     clip.text=L"second";tools.Remember(clip);
-    tools.ApplyPreferences(true,true,200,policy);
+    tools.ApplyPreferences(true,200,policy);
     clip.text=L" HTTPS://example.org/path ";
     Check(!tools.Remember(clip),"filter links separately from ordinary text");
     clip.kind=IslandClip::Kind::Image;Check(!tools.Remember(clip),"skip disabled images");
@@ -302,12 +312,12 @@ void ClipboardPolicy() {
     older->lastUse=older->firstCopy=1;
     tools.history.front()=older;
     policy.order=Policy::Order::FirstCopy;policy.days=0;
-    tools.ApplyPreferences(true,true,200,policy);
+    tools.ApplyPreferences(true,200,policy);
     Check(tools.history.back()->id==first && tools.history.size()==2,"sort by first copy");
-    tools.files.push_back(L"staged");policy.days=1;
-    tools.ApplyPreferences(true,true,200,policy);
+    policy.days=1;
+    tools.ApplyPreferences(true,200,policy);
     Check(!tools.FindClip(first)&&tools.history.size()==1,"expire only old records");
-    tools.ClearUnlocked();Check(tools.history.empty()&&tools.files.size()==1,"clearing history preserves file stash");
+    Check(tools.ClearUnlocked()&&tools.history.empty(),"clear the remaining unlocked history");
 }
 std::uint64_t AddClip(platform::windows::IslandToolsData& tools,const wchar_t* text) {
     platform::windows::IslandClip clip;clip.text=text;
@@ -324,7 +334,7 @@ void ClipboardLocks() {
     using Policy=IslandToolsData::Policy;
     IslandToolsData tools;
     Policy policy;policy.order=Policy::Order::MostUsed;
-    tools.ApplyPreferences(true,true,4,policy);
+    tools.ApplyPreferences(true,4,policy);
     const auto a=AddClip(tools,L"A"), b=AddClip(tools,L"B"), c=AddClip(tools,L"C"), d=AddClip(tools,L"D");
     Check(tools.ToggleClipLock(a)&&tools.ToggleClipLock(b)&&tools.LockedCount()==2&&
         ClipIds(tools)==std::vector{a,b,d,c},"locks form a stable leading group");
@@ -342,18 +352,17 @@ void ClipboardLocks() {
         tools.history[tools.ClipIndex(id)]=std::move(old);
     }
     policy.days=1;
-    tools.ApplyPreferences(true,true,4,policy);
+    tools.ApplyPreferences(true,4,policy);
     Check(ClipIds(tools)==std::vector{b,a,d}&&!tools.Expire(),"only unlocked entries expire");
-    tools.ApplyPreferences(true,true,1,policy);
+    tools.ApplyPreferences(true,1,policy);
     IslandClip blocked;blocked.text=L"new";
     Check(!tools.Remember(blocked)&&tools.ClipboardFull()&&ClipIds(tools)==std::vector{b,a},
         "lowering capacity and rejected captures preserve every lock");
-    tools.ApplyPreferences(true,true,4,policy);
+    tools.ApplyPreferences(true,4,policy);
     Check(tools.ToggleClipLock(a)&&!tools.FindClip(a)->locked&&tools.RemoveClip(a),"unlock restores ordinary removal");
     const auto unlocked=AddClip(tools,L"unlocked");
-    tools.files.push_back(L"staged");
     Check(tools.FindClip(unlocked)&&tools.ClearUnlocked()&&!tools.ClearUnlocked()&&
-        ClipIds(tools)==std::vector{b}&&tools.files.size()==1,"clear only unlocked records and leave the stash alone");
+        ClipIds(tools)==std::vector{b},"clear only unlocked records");
 }
 void ClipboardManualOrder() {
     namespace fs=std::filesystem;
@@ -366,7 +375,7 @@ void ClipboardManualOrder() {
     std::uint64_t a,b,c,d,e;
     {
         IslandToolsData tools(file);
-        tools.ApplyPreferences(true,true,20,policy);
+        tools.ApplyPreferences(true,20,policy);
         a=AddClip(tools,L"A");b=AddClip(tools,L"B");c=AddClip(tools,L"C");d=AddClip(tools,L"D");e=AddClip(tools,L"E");
         Check(tools.ToggleClipLock(a)&&tools.ToggleClipLock(b)&&tools.MoveClip(1,0),"set locked order before restart");
         Check(tools.MarkUsed(e)&&tools.MoveClip(2,4)&&ClipIds(tools)==std::vector{b,a,d,c,e},"drag ordinary entry across multiple rows");
@@ -374,15 +383,15 @@ void ClipboardManualOrder() {
     }
     {
         IslandToolsData tools(file);
-        tools.ApplyPreferences(true,true,20,policy);
+        tools.ApplyPreferences(true,20,policy);
         Check(tools.LockedCount()==2&&ClipIds(tools)==std::vector{b,a,d,c,e}&&tools.FindClip(e)->uses==2,
             "reopen encrypted storage and apply the nondefault startup policy without sorting either group");
         const auto added=AddClip(tools,L"new");
         Check(tools.MarkUsed(e)&&ClipIds(tools)==std::vector{b,a,added,d,c,e},"new copies enter the ordinary group without disturbing existing order");
         policy.order=Policy::Order::FirstCopy;
-        tools.ApplyPreferences(true,true,20,policy);
+        tools.ApplyPreferences(true,20,policy);
         policy.order=Policy::Order::MostUsed;
-        tools.ApplyPreferences(true,true,20,policy);
+        tools.ApplyPreferences(true,20,policy);
         Check(tools.history[0]->id==b&&tools.history[1]->id==a&&tools.history[2]->id==e,
             "explicit policy change resumes automatic sorting of ordinary records only");
         tools.ClearUnlocked();tools.Flush();
@@ -393,24 +402,60 @@ void ClipboardManualOrder() {
     }
     fs::remove(file);fs::remove(directory);
 }
+// 仅在本测试的临时目录构造旧版加密容器，不接触系统剪贴板。
+Json ReadHistory(const std::filesystem::path& path) {
+    std::ifstream input(path,std::ios::binary);
+    std::vector<BYTE> bytes{std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>()};
+    DATA_BLOB source{static_cast<DWORD>(bytes.size()),bytes.data()},plain{};
+    Check(CryptUnprotectData(&source,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&plain)!=FALSE,
+          "read the encrypted fixture");
+    struct Release { DATA_BLOB blob; ~Release(){SecureZeroMemory(blob.pbData,blob.cbData);LocalFree(blob.pbData);} } release{plain};
+    return Json::from_cbor(plain.pbData,plain.pbData+plain.cbData);
+}
+void SeedLegacyHistory(const std::filesystem::path& path,const std::filesystem::path& staged) {
+    auto data=ReadHistory(path);
+    data.at("files").push_back(text::Utf8(staged.wstring()));
+    auto bytes=Json::to_cbor(data);
+    DATA_BLOB source{static_cast<DWORD>(bytes.size()),bytes.data()},encrypted{};
+    Check(CryptProtectData(&source,L"Lume island tools",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&encrypted)!=FALSE,
+          "protect the v1 fixture");
+    struct Release { BYTE* data; ~Release(){LocalFree(data);} } release{encrypted.pbData};
+    std::ofstream output(path,std::ios::binary|std::ios::trunc);
+    output.write(reinterpret_cast<const char*>(encrypted.pbData),encrypted.cbData);
+    Check(output.good(),"write the v1 fixture");
+}
 void History() {
     namespace fs=std::filesystem;using namespace platform::windows;
     const auto directory=fs::temp_directory_path()/(L"LumeToolsSession-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
     fs::create_directories(directory);const auto preferences=directory/L"island.json";
     const auto history=fs::path(preferences.wstring()+L".tools");
     for(const auto* name:{L"one.txt",L"two.png",L"staged.txt"}){std::ofstream output(directory/name);output<<"local fixture";}
+    const std::vector<std::wstring> paths{(directory/L"one.txt").wstring(),(directory/L"two.png").wstring()};
+    const auto staged=directory/L"staged.txt";
     std::string textId,fileId;
     {
         IslandToolsData tools(history);IslandClip clip;clip.text=L"本地历史\nclipboard text";tools.Remember(clip);
         textId=std::to_string(tools.history.front()->id);clip={};clip.kind=IslandClip::Kind::Files;
-        clip.files={(directory/L"one.txt").wstring(),(directory/L"two.png").wstring()};clip.effect=DROPEFFECT_MOVE;tools.Remember(clip);
-        fileId=std::to_string(tools.history.front()->id);tools.files={(directory/L"staged.txt").wstring()};tools.Changed();tools.Flush();
+        clip.files=paths;clip.effect=DROPEFFECT_MOVE;
+        Check(tools.Remember(clip)&&tools.ToggleClipLock(tools.history.front()->id),"record and lock a cut operation");
+        fileId=std::to_string(tools.history.front()->id);tools.Flush();
+    }
+    SeedLegacyHistory(history,staged);
+    {
+        std::ofstream output(directory/L"island.json.tools-settings",std::ios::binary);
+        output<<R"({"version":1,"preferences":{"clipboardEnabled":true,"stashEnabled":true,"clipboardLimit":48}})";
+        Check(output.good(),"write v1 preferences with both tools enabled");
     }
     {
         shell::DynamicIslandSessionOptions options;options.preferencesPath=text::Utf8(preferences.wstring());
         unsigned updates=0;options.notify=[&](const std::wstring& raw){if(Json::parse(raw).value("type","")=="island-tools-state")++updates;};
         shell::DynamicIslandSession session(GetModuleHandleW(nullptr),options);
-        auto state=Snapshot(session);Check(state["items"].size()==2&&state["stashCount"]==1,"local encrypted history and staging are visible to the management bridge");
+        auto state=Snapshot(session);
+        Check(state["preferences"]==Json{{"clipboardEnabled",true},{"clipboardLimit",48}}&&state["error"]=="",
+              "a v1 file opt-in does not change clipboard recording or capacity");
+        Check(state["items"].size()==2&&!state.contains("stashCount")&&state["items"][0]["locked"]==true&&
+              state.dump().find("staged.txt")==std::string::npos,"restore only clipboard records from the v1 container");
+        Check(ReadHistory(history).at("files").size()==1,"opening the v1 container does not rewrite it");
         Check(state["items"][0]["id"]==fileId&&state["items"][0]["kind"]=="files"&&state["items"][0]["detail"].get<std::string>().find("one.txt")!=std::string::npos&&
             state["items"][1]["id"]==textId&&state["items"][1]["text"]==text::Utf8(L"本地历史\nclipboard text"),"snapshot preserves stable string IDs, native file kind and Unicode text");
         session.SetToolsVisible(true);Send(session,{{"action","watch"},{"value",true}});
@@ -422,7 +467,15 @@ void History() {
         MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}
         Check(updates==before,"no queued watcher work survives route exit or host hiding");
     }
-    {IslandToolsData restored(history);Check(restored.history.size()==1&&std::to_string(restored.history.front()->id)==fileId,"accepted history deletion persists without touching staged files");}
+    {
+        const IslandToolsData restored(history);
+        Check(restored.history.size()==1&&restored.LockedCount()==1&&std::to_string(restored.history.front()->id)==fileId&&
+              restored.history.front()->kind==IslandClip::Kind::Files&&restored.history.front()->effect==DROPEFFECT_MOVE&&
+              restored.history.front()->files==paths,"saved clipboard files retain their paths, lock and cut operation");
+        Check(ReadHistory(history).at("files")==Json::array(),"the v1 root file list stays empty on a clipboard save");
+        std::ifstream source(staged,std::ios::binary);
+        Check(std::string(std::istreambuf_iterator<char>(source),{})=="local fixture","the original file remains intact");
+    }
     fs::remove(history);fs::remove(fs::path(preferences.wstring()+L".tools-settings"));
     for(const auto* name:{L"one.txt",L"two.png",L"staged.txt"})fs::remove(directory/name);
     fs::remove(directory);

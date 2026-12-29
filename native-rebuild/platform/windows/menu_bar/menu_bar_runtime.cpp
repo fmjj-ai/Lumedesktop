@@ -178,14 +178,10 @@ struct MenuBarRuntime::Impl {
         return center && center->Handle() == window;
     }
     void DismissWallpaper() {
-        if (!std::exchange(wallpaperHost, nullptr) || !options.wallpaperHandler) return;
-        try { options.wallpaperHandler(nullptr, {}); }
-        catch (...) { error = "menu-bar-runtime"; }
+        if (std::exchange(wallpaperHost, nullptr)) options.wallpaperHandler(nullptr, {}, preferences.Popup());
     }
     void DismissWidgets() {
-        if (!std::exchange(widgetHost, nullptr) || !options.widgetHandler) return;
-        try { options.widgetHandler(nullptr, {}); }
-        catch (...) { error = "menu-bar-runtime"; }
+        if (std::exchange(widgetHost, nullptr)) options.widgetHandler(nullptr, {}, preferences.Popup());
     }
     void DismissPanels() { DismissWallpaper(); DismissWidgets(); }
     static void CALLBACK Event(HWINEVENTHOOK, DWORD event, HWND window, LONG object, LONG child, DWORD, DWORD) {
@@ -810,7 +806,7 @@ struct MenuBarRuntime::Impl {
         SetForegroundWindow(owner);
         using MenuKind = control_center::StatusStrip::MenuKind;
         const auto presented = control_center::StatusStrip::PresentMenu(owner, point, entries,
-            application ? MenuKind::Standard : MenuKind::Start);
+            application ? MenuKind::Standard : MenuKind::Start, preferences.Popup());
         UINT choice = presented.value_or(0);
         if (!presented && IsWindow(owner)) {
             const auto popup = CreatePopupMenu();
@@ -846,8 +842,9 @@ struct MenuBarRuntime::Impl {
             }).detach();
             return;
         }
-        if (icon == Icon::Input) { control_center::StatusStrip::InputMenu(bar.window, anchor,target); return; }
-        if (icon == Icon::Clock) { control_center::StatusStrip::ClockMenu(bar.window, anchor); return; }
+        const auto material = preferences.Popup();
+        if (icon == Icon::Input) { control_center::StatusStrip::InputMenu(bar.window, anchor, target, material); return; }
+        if (icon == Icon::Clock) { control_center::StatusStrip::ClockMenu(bar.window, anchor, material); return; }
         if (icon == Icon::Search) {
             for (const int key : {VK_LWIN, VK_RWIN, VK_CONTROL, VK_MENU, VK_SHIFT})
                 if (GetAsyncKeyState(key) & 0x8000) { OpenSettings(bar.window, L"ms-settings:search"); return; }
@@ -861,7 +858,7 @@ struct MenuBarRuntime::Impl {
         const auto page = menu_bar_actions::ControlPage(icon);
         if (!page) return;
         if (!center) center = std::make_unique<ControlCenterWindow>();
-        center->Toggle(options.instance, bar.window, anchor, ControlCenterWindow::Material::Frosted,
+        center->Toggle(options.instance, bar.window, anchor, menu_bar_actions::ControlMaterial(material),
             dock::Edge::Top, *page, true);
     }
     void Activate(Bar& bar, const Bar::Hit& hit) {
@@ -873,7 +870,7 @@ struct MenuBarRuntime::Impl {
             widgetHost = bar.window;
             // Transfer activation directly between owned panels. Destroying the
             // active popup first can return focus to the previous application.
-            options.widgetHandler(bar.window, bar.Anchor(hit));
+            options.widgetHandler(bar.window, bar.Anchor(hit), preferences.Popup());
             DismissWallpaper();
             return;
         }
@@ -882,7 +879,7 @@ struct MenuBarRuntime::Impl {
             if (center && center->IsOpen()) center->Close();
             if (wallpaperHost != bar.window) DismissWallpaper();
             wallpaperHost = bar.window;
-            options.wallpaperHandler(bar.window, bar.Anchor(hit));
+            options.wallpaperHandler(bar.window, bar.Anchor(hit), preferences.Popup());
             DismissWidgets();
             return;
         }
@@ -1108,8 +1105,10 @@ bool MenuBarRuntime::Apply(const menu_bar::Preferences& preferences) {
                 bar->materialFallback = false;
             }
         };
-        if (!preferences.wallpaperShortcut && previous.wallpaperShortcut) impl_->DismissWallpaper();
-        if (!preferences.widgetShortcut && previous.widgetShortcut) impl_->DismissWidgets();
+        const bool popupChanged = preferences.Popup() != previous.Popup();
+        if (popupChanged || !preferences.wallpaperShortcut) impl_->DismissWallpaper();
+        if (popupChanged || !preferences.widgetShortcut) impl_->DismissWidgets();
+        if (popupChanged && impl_->center) impl_->center->Close();
         impl_->preferences = preferences;
         invalidate();
         try { impl_->ReadStatus(true); }
@@ -1142,12 +1141,12 @@ void MenuBarRuntime::SetLanguage(std::string_view language) {
     if (impl_->center) impl_->center->RefreshLanguage();
     if (impl_->hub) { impl_->appName.clear(); impl_->ReadStatus(true); }
 }
-void MenuBarRuntime::SetWallpaperHandler(std::function<void(HWND, RECT)> handler) {
+void MenuBarRuntime::SetWallpaperHandler(PanelHandler handler) {
     impl_->DismissWallpaper();
     impl_->options.wallpaperHandler = std::move(handler);
     if (impl_->hub) impl_->ReadStatus(true);
 }
-void MenuBarRuntime::SetWidgetHandler(std::function<void(HWND, RECT)> handler) {
+void MenuBarRuntime::SetWidgetHandler(PanelHandler handler) {
     impl_->DismissWidgets();
     impl_->options.widgetHandler = std::move(handler);
     if (impl_->hub) impl_->ReadStatus(true);

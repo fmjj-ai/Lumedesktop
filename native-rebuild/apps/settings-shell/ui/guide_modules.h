@@ -34,7 +34,7 @@ inline constexpr Step Island[] = {
     {{1}, {L"挑选岛内组件",L"挑選島內元件",L"Choose island widgets"},
         {L"打开组件页，分别安排收缩和展开时显示的内容。试试把时间放在收缩态，展开后再看音乐控制。",L"開啟元件頁，分別安排收合和展開時顯示的內容。試試把時間放在收合狀態，展開後再看音樂控制。",L"Open the widget editor to set up both views. Try a clock in the compact view and music controls in the expanded view."}},
     {{1,1}, {L"管理提醒和工具",L"管理提醒與工具",L"Alerts and tools"},
-        {L"点「灵动岛功能」，设置收缩时的音频播放、日常提醒和消息通知，或调整剪贴板历史和文件暂存。",L"點「動態島功能」，設定收合時的音訊播放、日常提醒與訊息通知，或調整剪貼簿歷史與檔案暫存。",L"Open Island Features to set up compact playback, daily reminders, alerts, clipboard history and the file stash."}},
+        {L"点「灵动岛功能」，设置收缩时的音频播放、日常提醒和消息通知，或调整剪贴板历史。",L"點「動態島功能」，設定收合時的音訊播放、日常提醒與訊息通知，或調整剪貼簿歷史。",L"Open Island Features to set up compact playback, daily reminders, alerts and clipboard history."}},
     {{2,0,2}, {L"搭配形状和材质",L"搭配形狀與材質",L"Shape and material"},
         {L"用「样式」切换胶囊或刘海，再试试液态和磨砂。想让背景更简洁，可以把材质设成普通。",L"用「樣式」切換膠囊或瀏海，再試試液態和磨砂。想讓背景更簡潔，可以把材質設為一般。",L"Choose Capsule or Notch, then compare liquid and frosted glass. Choose Standard for a simpler background."}},
     {{2,2}, {L"调整灵动岛大小",L"調整動態島大小",L"Resize the island"},

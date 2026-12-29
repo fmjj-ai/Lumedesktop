@@ -1,11 +1,10 @@
 #include "apps/settings-shell/widgets/widget_gallery_panel.h"
 #include "apps/settings-shell/membership_badge.h"
 #include "apps/shell/widget_style_access.h"
-#include "apps/settings-shell/widgets/widget_popover_glass.h"
+#include "apps/settings-shell/menu_bar/panel_glass.h"
 #include "apps/settings-shell/menu_bar/panel_wordmark.h"
 #include "platform/windows/widget_ui/layered_surface.h"
 #include "platform/windows/widget_ui/windows_theme.h"
-#include "platform/windows/material/widget_material_runtime.h"
 #include "platform/windows/menu_bar/menu_bar_motion.h"
 #include <windowsx.h>
 #include <algorithm>
@@ -24,10 +23,10 @@ namespace win = platform::windows;
 namespace motion = win::menu_bar_motion;
 using Microsoft::WRL::ComPtr;
 constexpr wchar_t ClassName[] = L"LumeWidgetGalleryPanel";
-constexpr float Width=280, Height=638, Tip=10, Header=106, Footer=44;
+constexpr float Width=280, Height=638, Header=106, Footer=44;
 constexpr float Row=244, LensRadius=14;
 constexpr UINT Ink=0x262632;
-constexpr UINT_PTR Frame=1, MaterialStart=2, Feedback=3;
+constexpr UINT_PTR Frame=1, Feedback=3;
 bool MemberStyle(const WidgetGalleryEntry& entry) {
     return (entry.component==DesktopWidgetComponent::Time&&shell::MemberClockStyle(entry.style))||
            (entry.component==DesktopWidgetComponent::Music&&shell::MemberMusicStyle(entry.style));
@@ -60,9 +59,8 @@ struct WidgetGalleryPanel::View {
     struct Graphics {
         SettingsCanvas canvas;
         win::LayeredSurface surface;
-        win::WidgetMaterialRuntime glass;
+        PanelGlass glass;
         WidgetGalleryPreview preview;
-        ComPtr<ID2D1PathGeometry> outline;
         ComPtr<ID2D1TransformedGeometry> wordmark;
         ComPtr<ID2D1BitmapBrush> lettering;
         ComPtr<ID2D1Bitmap> outgoing;
@@ -78,7 +76,7 @@ struct WidgetGalleryPanel::View {
     UINT dpi=96;
     float height=Height,tipX=Width/2,scale=1,offset=0,mouseX=-1,mouseY=-1;
     std::string language;
-    bool animate=false,closing=false,tracking=false,allowFrost=false,frosted=false;
+    bool animate=false,closing=false,tracking=false;
     MotionValue reveal{0.f},scroll{0.f},indicator{0.f},slide{1.f};
     float pageX=0,pageStart=0;
     int tab=0,focused=-1,added=-1,failed=-1;
@@ -184,7 +182,7 @@ struct WidgetGalleryPanel::View {
         if(animate)Move(reveal,0,motion::CloseMs);
         else DestroyWindow(hwnd);
     }
-    bool Open(HWND parent,RECT anchor,const std::string& locale,bool animations) {
+    bool Open(HWND parent,RECT anchor,const std::string& locale,bool animations,menu_bar::PopupMaterial material) {
         bar=parent;language=locale;
         BOOL enabled=TRUE;
         SystemParametersInfoW(SPI_GETMENUANIMATION,0,&enabled,0);
@@ -211,9 +209,7 @@ struct WidgetGalleryPanel::View {
         auto& g=*graphics;
         if(!g.canvas.InitializePopup(language,owner.host_)||!g.surface.EnsureSize(w,h)||
             FAILED(g.canvas.EnsureRenderTarget(hwnd,dpi,g.surface.Dc())))return false;
-        D2D1_POINT_2F pointer{};
-        g.outline=PopoverGlass::Outline(g.canvas,RectF(0,Tip,Width,height),true,tipX,true,pointer);
-        if(!g.outline)return false;
+        if(!g.glass.Prepare(g.canvas,{material,Width,height,tipX}))return false;
         g.backdrop=Gradient(g.canvas,{{0,ColorF(0xd6cfe9)},{.45f,ColorF(0xf3e6df)},{1,ColorF(0xb6c7d5)}});
         HIGHCONTRASTW contrast{sizeof(contrast)};
         SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0);
@@ -223,7 +219,7 @@ struct WidgetGalleryPanel::View {
                 g.lettering=panel_art::CoverBrush(g.canvas,*cover,RectF(15,22,203,62));
         }
         BOOL compositor=FALSE;
-        allowFrost=GetDpiForWindow(hwnd)==dpi&&!(contrast.dwFlags&HCF_HIGHCONTRASTON)&&
+        g.glass.enabled=GetDpiForWindow(hwnd)==dpi&&!(contrast.dwFlags&HCF_HIGHCONTRASTON)&&
             !GetSystemMetrics(SM_REMOTESESSION)&&win::WindowsTheme().transparency&&
             SUCCEEDED(DwmIsCompositionEnabled(&compositor))&&compositor&&PrepareMasks();
         Move(reveal,1,motion::OpenMs);
@@ -233,43 +229,22 @@ struct WidgetGalleryPanel::View {
         return true;
     }
     void Release() {
-        KillTimer(hwnd,Frame);KillTimer(hwnd,MaterialStart);KillTimer(hwnd,Feedback);
+        KillTimer(hwnd,Frame);KillTimer(hwnd,PanelGlass::StartTimer);KillTimer(hwnd,Feedback);
         graphics.reset();
     }
-    void DisableFrost() {
-        allowFrost=frosted=false;
-        KillTimer(hwnd,MaterialStart);
-        graphics->glass.Detach();
-    }
-    void CheckFrost(bool expired) {
-        if(!allowFrost||!graphics)return;
-        const auto status=graphics->glass.Status();
-        const bool ready=status.frameReady&&status.frames;
-        if(status.failed||(expired&&!ready)){DisableFrost();Invalidate();}
-        else if(ready&&!frosted){KillTimer(hwnd,MaterialStart);frosted=true;Invalidate();}
-    }
-    void UpdateFrost(float opacity) {
-        if(!allowFrost)return;
+    void UpdateGlass(float opacity) {
         auto& glass=graphics->glass;
-        LumeMaterialParameters p{};
-        p.size=sizeof(p);p.owner=hwnd;p.frosted=p.lightForeground=1;
-        p.opticalProfile=7;p.popoverTip=tipX/Width;p.studioScope=win::glass_scope::Global;
-        p.cornerRadius=19*scale;p.opacityEnabled=p.lensOverride=1;p.opacity=opacity;
-        p.lensX=tipX*(1-scale);p.lensWidth=Width*scale;p.lensHeight=height*scale;
-        p.contactX=-.62f;p.contactY=-.85f;p.reducedMotion=!animate;
-        // These overlay lenses share the popover's scene and render thread.
-        // They are not clipped by D2D, so keep partial cards out of the fixed controls.
+        if(!glass.enabled)return;
+        auto p=glass.shape.Parameters(hwnd,scale,opacity,animate,win::glass_scope::Global);
         for(const auto& r:VisiblePanes()) {
             if(p.panelCount==std::size(p.panels))break;
-            p.panels[p.panelCount++]={r.left*scale,r.top*scale,(r.right-r.left)*scale,
-                (r.bottom-r.top)*scale,LensRadius*scale};
+            p.panels[p.panelCount++]=popup_material::Preview(p,scale,
+                {r.left,r.top,r.right-r.left,r.bottom-r.top,LensRadius});
         }
-        if(glass.State()==win::WidgetMaterialState::Detached) {
-            if(!glass.Attach(p)||!SetTimer(hwnd,MaterialStart,1200,nullptr))DisableFrost();
-        }else if(!glass.Update(p))DisableFrost();
+        glass.Update(p);
     }
     Hit At(float x,float y)const {
-        if(closing||x<0||x>=Width||y<Tip||y>=height)return {};
+        if(closing||x<0||x>=Width||y<popup_material::Panel::BodyTop||y>=height)return {};
         if(y>=67&&y<103)return {Action::Tab,static_cast<int>(x/(Width/4))};
         if(y>=FeedBottom())return {Action::Manage,0};
         if(y<Header)return {};
@@ -340,7 +315,7 @@ struct WidgetGalleryPanel::View {
             const int id=entries[i];visible.insert(id);
             const auto& entry=WidgetGalleryEntries()[id];
             const bool hovered=hover==Hit{Action::Card,i}||hover==Hit{Action::Add,i};
-            if(frosted) {
+            if(g.glass.ready) {
                 c.target->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(),g.masks[entry.Square()].Get(),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,D2D1::Matrix3x2F::Translation(0,r.top)),nullptr);
                 c.FillRect(0,r.top-7,Width,r.bottom+7,ColorF(0xf8f6ff,.58f));
@@ -351,7 +326,7 @@ struct WidgetGalleryPanel::View {
                 c.FillRoundRect(preview.left-pad,preview.top+4-pad,preview.right+pad,preview.bottom+4+pad,
                     LensRadius+pad,ColorF(0x040815,(.037f-.0038f*n)*opacity));
             }
-            if(frosted)c.target->PopLayer();
+            if(g.glass.ready)c.target->PopLayer();
             else c.FillRoundRect(preview.left,preview.top,preview.right,preview.bottom,LensRadius,ColorF(Ink,.55f*opacity));
             auto found=g.previews.find(id);
             if(found==g.previews.end()) {
@@ -409,12 +384,12 @@ struct WidgetGalleryPanel::View {
             graphics->outgoing.Reset();graphics->outgoingPanes.clear();pageX=pageStart=0;
         }
         hover=At(tipX+(mouseX-tipX)/scale,mouseY/scale);
-        UpdateFrost(frame.opacity);
+        UpdateGlass(frame.opacity);
         auto& g=*graphics;auto& c=g.canvas;
         c.target->BeginDraw();c.target->Clear(ColorF(0u,0.f));
         c.target->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale,D2D1::Point2F(tipX,0)));
-        c.target->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(),g.outline.Get()),nullptr);
-        if(frosted) {
+        c.target->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(),g.glass.outline.Get()),nullptr);
+        if(g.glass.ready) {
             // Match the desktop widget's alpha-only input surface.
             c.FillRect(0,0,Width,height,ColorF(0xffffff,1.f/255));
             c.FillRect(0,0,Width,Header,ColorF(0xf8f6ff,.58f));
@@ -431,7 +406,7 @@ struct WidgetGalleryPanel::View {
         PaintCards();
         c.Text(Tr(Manage),c.centered.Get(),12,FeedBottom(),268,height,ColorF(Ink,.9f));
         c.target->PopLayer();
-        c.SetBrush(ColorF(0xffffff,.12f));c.target->DrawGeometry(g.outline.Get(),c.brush.Get(),1);
+        c.SetBrush(ColorF(0xffffff,.12f));c.target->DrawGeometry(g.glass.outline.Get(),c.brush.Get(),1);
         c.target->SetTransform(D2D1::Matrix3x2F::Identity());
         if(FAILED(c.target->EndDraw())||!g.surface.PresentFrame(hwnd,&origin,static_cast<BYTE>(std::lround(255*frame.opacity))))return false;
         if(reveal.Active(now)||scroll.Active(now)||indicator.Active(now)||slide.Active(now))SetTimer(hwnd,Frame,15,nullptr);
@@ -464,10 +439,10 @@ struct WidgetGalleryPanel::View {
             return 0;
         case WM_TIMER:
             if(w==Frame)self->Invalidate();
-            else if(w==MaterialStart)self->CheckFrost(true);
+            else if(w==PanelGlass::StartTimer)self->graphics->glass.Check(window,true);
             else if(w==Feedback){KillTimer(window,Feedback);self->added=self->failed=-1;self->Invalidate();}
             return 0;
-        case LumeMaterialStatusChangedMessage:self->CheckFrost(false);return 0;
+        case LumeMaterialStatusChangedMessage:self->graphics->glass.Check(window,false);return 0;
         case WM_ACTIVATE:if(LOWORD(w)==WA_INACTIVE)self->Dismiss();return 0;
         case WM_DPICHANGED:case WM_DISPLAYCHANGE:case WM_SETTINGCHANGE:case WM_CLOSE:case WM_CANCELMODE:
             DestroyWindow(window);return 0;
@@ -505,14 +480,14 @@ void WidgetGalleryPanel::Configure(const SettingsCanvas* host,std::function<bool
     host_=host;add_=std::move(add);catalog_=std::move(catalog);
     titleCover_=std::move(titleCover);
 }
-void WidgetGalleryPanel::Toggle(HWND bar,RECT anchor,const std::string& language,bool animations) {
-    if(Handle()&&view_->bar==bar) {
+void WidgetGalleryPanel::Toggle(HWND bar,RECT anchor,const std::string& language,bool animations,menu_bar::PopupMaterial material) {
+    if(Handle()&&view_->bar==bar&&view_->graphics->glass.shape.material==material) {
         if(view_->closing){view_->closing=false;view_->Move(view_->reveal,1,motion::OpenMs);SetForegroundWindow(Handle());}
         else view_->Dismiss();
         return;
     }
     Close();view_=std::make_unique<View>(*this);
-    if(!view_->Open(bar,anchor,language,animations))Close();
+    if(!view_->Open(bar,anchor,language,animations,material))Close();
 }
 void WidgetGalleryPanel::Close(){if(Handle())DestroyWindow(Handle());view_.reset();}
 }

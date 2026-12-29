@@ -1,4 +1,5 @@
 #include "apps/settings-shell/wallpaper/wallpaper_panel.h"
+#include "apps/settings-shell/menu_bar/panel_glass.h"
 #include "apps/settings-shell/wallpaper/wallpaper_topics.h"
 #include "apps/settings-shell/ui/settings_canvas.h"
 #include "apps/settings-shell/wallpaper/screen_picker.h"
@@ -24,11 +25,11 @@ namespace wall = labels::wall;
 namespace images = platform::windows::wallpaper;
 namespace motion = platform::windows::menu_bar_motion;
 constexpr wchar_t PanelClass[] = L"LumeWallpaperPanel";
-constexpr int Width = 280, Height = 638, Tip = 10;
+constexpr int Width = 280, Height = 638;
 constexpr float Header = 106.f, TabTop = 67.f;
 constexpr float Footer = 60.f;
 constexpr UINT ImageReady = WM_APP + 21;
-constexpr UINT_PTR Frame = 1, MaterialStart = 2;
+constexpr UINT_PTR Frame = 1;
 constexpr std::size_t Batch = 30;
 constexpr UINT32 Ink = 0x202023;
 constexpr std::array<Text,3> Tabs{{
@@ -89,13 +90,12 @@ struct WallpaperPanel::View {
     struct Graphics {
         SettingsCanvas canvas;
         platform::windows::LayeredSurface surface;
-        ComPtr<ID2D1PathGeometry> outline;
         ComPtr<ID2D1TransformedGeometry> wordmark;
         ComPtr<ID2D1BitmapBrush> lettering, preview;
         Cover titleSource;
         ComPtr<ID2D1Bitmap> outgoingFeed;
         std::string previewId;
-        platform::windows::WidgetMaterialRuntime glass;
+        PanelGlass glass;
         ScreenPicker picker;
         images::ThumbnailLoader loader;
         std::array<Starter,PanelStarterIds.size()> starters;
@@ -109,7 +109,7 @@ struct WallpaperPanel::View {
     POINT origin{};
     UINT dpi = 96;
     float height = 0, tipX = 0, offset = 0, scale = 1.f;
-    bool highContrast = false, allowFrost = false, frosted = false, pickerPressed = false, removing = false;
+    bool highContrast = false, pickerPressed = false, removing = false;
     std::uint64_t applyingTo = 0;
     std::string language;
     bool animate = false, acquired = false, tracking = false, closing = false;
@@ -159,7 +159,7 @@ struct WallpaperPanel::View {
         else Move(reveal,0.f,motion::CloseMs);
     }
 
-    bool Open(HWND parent, RECT anchor, const std::string& locale, bool animations) {
+    bool Open(HWND parent, RECT anchor, const std::string& locale, bool animations, menu_bar::PopupMaterial material) {
         bar = parent;
         language = locale;
         BOOL menuMotion = TRUE;
@@ -192,10 +192,8 @@ struct WallpaperPanel::View {
         auto& g = *graphics;
         if (!g.canvas.InitializePopup(language,owner.host_) || !g.surface.EnsureSize(w,h) ||
             FAILED(g.canvas.EnsureRenderTarget(hwnd,dpi,g.surface.Dc()))) return false;
-        D2D1_POINT_2F pointer{};
-        g.outline = PopoverGlass::Outline(g.canvas,RectF(0,Tip,Width,height),true,tipX,true,pointer);
+        if (!g.glass.Prepare(g.canvas, {material, Width, height, tipX})) return false;
         g.wordmark = panel_art::Wordmark(g.canvas,"wallpaper");
-        if (!g.outline) return false;
         g.picker.onChoose = [this](const std::string& id,std::uint64_t display,bool applied) {
             controller.DismissDownloadError();
             transfer = id;
@@ -211,7 +209,7 @@ struct WallpaperPanel::View {
         SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0);
         BOOL compositor = FALSE;
         highContrast = (contrast.dwFlags & HCF_HIGHCONTRASTON)!=0;
-        allowFrost = GetDpiForWindow(hwnd)==dpi && !highContrast && !GetSystemMetrics(SM_REMOTESESSION) &&
+        g.glass.enabled = GetDpiForWindow(hwnd)==dpi && !highContrast && !GetSystemMetrics(SM_REMOTESESSION) &&
             platform::windows::WindowsTheme().transparency &&
             SUCCEEDED(DwmIsCompositionEnabled(&compositor)) && compositor;
         g.loader.SetCacheDirectory(owner.cache_);
@@ -229,7 +227,7 @@ struct WallpaperPanel::View {
     }
     void Release() {
         KillTimer(hwnd,Frame);
-        KillTimer(hwnd,MaterialStart);
+        KillTimer(hwnd,PanelGlass::StartTimer);
         graphics.reset();
         std::vector<std::size_t>().swap(entries);
         if (acquired) controller.ClosePanel();
@@ -568,7 +566,7 @@ struct WallpaperPanel::View {
         auto& c = graphics->canvas;
         const ColorF white(0xffffff);
         auto& g = *graphics;
-        c.FillRect(0,0,Width,height,ColorF(Ink,frosted ? .29f : 1.f));
+        c.FillRect(0,0,Width,height,ColorF(Ink,g.glass.ready ? .29f : 1.f));
         if (g.wordmark) {
             if (!highContrast) {
                 const auto first = entries.empty() ? StarterCover(0) : CurrentCover(Item(0));
@@ -621,7 +619,7 @@ struct WallpaperPanel::View {
         if (image) {
             DrawCover(c,*image,r);
         } else {
-            c.FillRect(0,r.top,Width,r.bottom,ColorF(index%2 ? 0x303135 : 0x2a2b2f,frosted ? .12f : 1.f));
+            c.FillRect(0,r.top,Width,r.bottom,ColorF(index%2 ? 0x303135 : 0x2a2b2f,g.glass.ready ? .12f : 1.f));
             const auto text = g.loader.Failed(item.thumbnail,w,h) ? wall::RetryCover : wall::Loading;
             if (!active) c.Text(Tr(text),c.centered.Get(),14,r.top,Width-14,r.bottom,ColorF(0xc7c7cb));
         }
@@ -664,7 +662,7 @@ struct WallpaperPanel::View {
         const auto white = ColorF(0xffffff);
         const float y = height-Footer*.5f;
         const auto button = CancelRect();
-        c.FillRect(0,height-Footer,Width,height,ColorF(Ink,frosted ? .66f : 1.f));
+        c.FillRect(0,height-Footer,Width,height,ColorF(Ink,g.glass.ready ? .66f : 1.f));
         c.FillRoundRect(button.left,button.top,button.right,button.bottom,8.f,
             ColorF(0u,hover.action==Action::Cancel && hover.id==s.downloading ? .92f : .78f));
         c.FillRoundRect(25,y-5,27.8f,y+5,1.f,white);
@@ -757,48 +755,6 @@ struct WallpaperPanel::View {
         c.DrawResetIcon(25,y,ColorF(0xffffff));
         c.target->SetTransform(transform);
     }
-    void DisableFrost() {
-        allowFrost = frosted = false;
-        KillTimer(hwnd,MaterialStart);
-        graphics->glass.Detach();
-    }
-    void CheckFrost(bool expired) {
-        if (!allowFrost) return;
-        const auto status = graphics->glass.Status();
-        const bool ready = status.frameReady && status.frames;
-        if (status.failed || (expired && !ready)) {
-            DisableFrost();
-            Invalidate();
-        } else if (ready && !frosted) {
-            KillTimer(hwnd,MaterialStart);
-            frosted = true;
-            Invalidate();
-        }
-    }
-    void UpdateFrost(float opacity) {
-        using namespace platform::windows;
-        if (!allowFrost) return;
-        auto& glass = graphics->glass;
-        LumeMaterialParameters p{};
-        p.size = sizeof(p);
-        p.owner = hwnd;
-        p.frosted = p.lightForeground = 1;
-        p.opticalProfile = 7;
-        p.popoverTip = tipX / Width;
-        p.studioScope = glass_scope::Dock;
-        p.cornerRadius = 19.f*scale;
-        p.opacityEnabled = p.lensOverride = 1;
-        p.opacity = opacity;
-        p.lensX = tipX*(1.f-scale);
-        p.lensWidth = Width*scale;
-        p.lensHeight = height*scale;
-        p.contactX = -.62f;
-        p.contactY = -.85f;
-        p.reducedMotion = !animate;
-        if (glass.State()==WidgetMaterialState::Detached) {
-            if (!glass.Attach(p) || !SetTimer(hwnd,MaterialStart,1200,nullptr)) DisableFrost();
-        } else if (!glass.Update(p)) DisableFrost();
-    }
     void PaintPicker() {
         auto& g = *graphics;
         if (g.picker.Item().empty()) return;
@@ -832,17 +788,18 @@ struct WallpaperPanel::View {
             if (!slide.Active(now)) FinishSlide();
         }
         hover = At(LocalX(),LocalY());
-        UpdateFrost(frame.opacity);
+        if (g.glass.enabled) g.glass.Update(g.glass.shape.Parameters(hwnd,scale,frame.opacity,animate,
+            platform::windows::glass_scope::Dock));
         c.target->BeginDraw();
         c.target->Clear(ColorF(0u,0.f));
         c.target->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale,Point2F(tipX,0)));
-        c.target->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(),g.outline.Get()),nullptr);
+        c.target->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(),g.glass.outline.Get()),nullptr);
         HeaderArt();
         PaintFeed();
         PaintPicker();
         c.target->PopLayer();
         c.SetBrush(ColorF(0xffffff,.12f));
-        c.target->DrawGeometry(g.outline.Get(),c.brush.Get(),1.f);
+        c.target->DrawGeometry(g.glass.outline.Get(),c.brush.Get(),1.f);
         c.target->SetTransform(D2D1::Matrix3x2F::Identity());
         if (FAILED(c.target->EndDraw())) return false;
         if (!g.surface.PresentFrame(hwnd,&origin,static_cast<BYTE>(std::lround(255.f*frame.opacity)))) return false;
@@ -900,9 +857,9 @@ struct WallpaperPanel::View {
         }
         case WM_TIMER:
             if (w == Frame) self->Invalidate();
-            else if (w == MaterialStart) self->CheckFrost(true);
+            else if (w == PanelGlass::StartTimer) self->graphics->glass.Check(window,true);
             return 0;
-        case LumeMaterialStatusChangedMessage: self->CheckFrost(false); return 0;
+        case LumeMaterialStatusChangedMessage: self->graphics->glass.Check(window,false); return 0;
         case ImageReady: self->Invalidate(); return 0;
         case WM_ACTIVATE:
             if (LOWORD(w)==WA_INACTIVE) self->Dismiss();
@@ -982,8 +939,9 @@ void WallpaperPanel::Configure(const std::string& cache, const SettingsCanvas* h
     cache_ = cache;
     host_ = host;
 }
-void WallpaperPanel::Toggle(HWND bar, RECT anchor, const std::string& language, bool animations) {
-    if (Handle() && view_->bar == bar) {
+void WallpaperPanel::Toggle(HWND bar, RECT anchor, const std::string& language, bool animations,
+    menu_bar::PopupMaterial material) {
+    if (Handle() && view_->bar == bar && view_->graphics->glass.shape.material == material) {
         if (view_->closing) {
             view_->closing = false;
             view_->Move(view_->reveal,1.f,motion::OpenMs);
@@ -993,7 +951,7 @@ void WallpaperPanel::Toggle(HWND bar, RECT anchor, const std::string& language, 
     }
     Close();
     view_ = std::make_unique<View>(*this);
-    if (!view_->Open(bar,anchor,language,animations)) Close();
+    if (!view_->Open(bar,anchor,language,animations,material)) Close();
 }
 void WallpaperPanel::Close() {
     if (Handle()) DestroyWindow(Handle());
