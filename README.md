@@ -8,7 +8,15 @@
 
 ## Windows 云端构建
 
-向 `desktop/native-120-classic` 推送提交后，打开 [GitHub Actions](https://github.com/fmjj-ai/Lumedesktop/actions/workflows/windows-desktop.yml)，进入对应提交的成功任务，在 **Artifacts** 下载 `setup`（安装版）或 `portable`（免安装版），产物保留 7 天。解压后运行安装器或免安装目录中的 `LumeShell.exe`。使用前请退出其他版本，不要覆盖安装到原版或旧版目录。
+向 `desktop/native-120-classic` 推送提交后，打开 [GitHub Actions](https://github.com/fmjj-ai/Lumedesktop/actions/workflows/windows-desktop.yml)，进入对应提交的成功任务，在 **Artifacts** 下载 `setup`（安装版）或 `portable`（免安装版），产物保留 7 天。
+
+## 原位升级 Lume 1.2.0
+
+1. 退出托盘程序，备份重要的 `Data` 和 `Wallpapers` 数据。保留原版 Lume，不要先卸载。若还装有独立版 OrbitDesk，先单独备份其数据并卸载独立版。
+2. 解压 **setup**，运行 `OrbitDeskSetup-1.2.0.exe`。保留“创建桌面快捷方式”勾选，核对替换提示中的原安装路径（例如 `D:\lume`），确认后继续。不要用免安装版解压覆盖原目录。
+3. 用原 Windows 账号从 **OrbitDesk** 启动。安装器沿用同一条卸载记录，只移除指向该安装的标准 Lume 快捷方式。后续安装版继续使用同一目录。
+
+安装器保留数据和壁纸目录。首次运行时，原有私有设置优先；可读取的旧版设置、Dock 布局和剪贴板从同位置的旧数据接续。已删除的独立版默认存储位置会重新定位，手选目录和待迁移位置不重置。旧壁纸库可继续读取，播放状态可能需要重新选择。
 
 本构建没有官方签名，不自动注册签名通知身份。个性化材质的系统要求与上游一致。打包依赖及其许可见 [THIRD-PARTY.md](THIRD-PARTY.md)，个人构建不代表已取得所有外部资源的再分发许可。
 

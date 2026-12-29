@@ -28,15 +28,20 @@ using Json = nlohmann::json;
 constexpr std::size_t FileLimit = 512 * 1024;
 constexpr wchar_t AccountMarker[] = L"account-storage.json";
 constexpr wchar_t ArchiveFolder[] = L"upgrade-profile-v1";
+constexpr wchar_t InPlaceArchiveFolder[] = L"upgrade-profile-in-place-v1";
 constexpr wchar_t DesktopArchive[] = L"desktop-defaults-120-v1-shell";
-// Only system choices, Dock contents and Explorer recovery state cross
-// shells. Widget data and the wallpaper library have separate importers.
-enum class Kind { Application, Dock, Taskbar };
+// 原位升级保留可读取的外观设置；跨目录仅接续系统选项、Dock 内容和任务栏恢复信息。
+enum class Kind { Application, Dock, Taskbar, Icons, Island, IslandDisplay };
 struct Group { const wchar_t* id; const wchar_t* from; const wchar_t* to; Kind kind; };
 constexpr Group Groups[] = {
     {L"application", L"application-settings.json", L"application-settings.json", Kind::Application},
     {L"dock", L"dock-preferences.json", L"dock.json", Kind::Dock},
     {L"taskbar", L"taskbar-state.json", L"taskbar.json", Kind::Taskbar},
+};
+constexpr Group InPlaceGroups[] = {
+    {L"desktop-icons", L"desktop-icons-preferences.json", L"desktop-icons.json", Kind::Icons},
+    {L"island", L"dynamic-island-preferences.json", L"dynamic-island.json", Kind::Island},
+    {L"island-display", L"dynamic-island-preferences-display.json", L"dynamic-island-display.json", Kind::IslandDisplay},
 };
 
 struct Handle {
@@ -49,6 +54,14 @@ fs::path Absolute(const fs::path& path) {
     const auto result = path.lexically_normal();
     if (result == result.root_path()) throw std::runtime_error("path");
     return result;
+}
+bool InPlaceProfile(fs::path legacy, const fs::path& target) {
+    if (legacy.empty()) return false;
+    if (!legacy.has_filename()) legacy = legacy.parent_path();
+    const auto parent = target.parent_path().make_preferred();
+    // UserStorage 已校验目标是当前用户的私有目录；这里只判定是否从父目录原位接续。
+    return CompareStringOrdinal(legacy.filename().c_str(), -1, L"Data", -1, TRUE) == CSTR_EQUAL &&
+        CompareStringOrdinal(legacy.make_preferred().c_str(), -1, parent.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 bool Exists(const fs::path& path) {
     const auto attributes = GetFileAttributesW(path.c_str());
@@ -79,7 +92,7 @@ void Directory(const fs::path& path, bool create) {
         Directory(normalized, false);
     }
 }
-std::string Read(const fs::path& path, std::size_t maximum = FileLimit) {
+std::string Read(const fs::path& path, std::size_t maximum = FileLimit, bool skipOversize = false) {
     Directory(path.parent_path(), false);
     Handle file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
@@ -87,8 +100,11 @@ std::string Read(const fs::path& path, std::size_t maximum = FileLimit) {
     LARGE_INTEGER length{};
     if (file.value == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file.value, &info) ||
         (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
-        !GetFileSizeEx(file.value, &length) || length.QuadPart < 0 ||
-        static_cast<std::uint64_t>(length.QuadPart) > maximum) throw std::runtime_error("read");
+        !GetFileSizeEx(file.value, &length) || length.QuadPart < 0) throw std::runtime_error("read");
+    if (static_cast<std::uint64_t>(length.QuadPart) > maximum) {
+        if (skipOversize) return {};
+        throw std::runtime_error("read");
+    }
     std::string bytes(static_cast<std::size_t>(length.QuadPart), '\0');
     DWORD read = 0;
     if (!ReadFile(file.value, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) ||
@@ -140,8 +156,40 @@ std::string PathKey(std::string_view value) {
 }
 bool ResetDock(const std::string* old, std::string& bytes);
 bool ResetTaskbar(const std::string* old, std::string& bytes);
-std::string ImportValue(Kind kind, const std::string& original) {
-    (void)Object(original);
+bool ValidInPlace(Kind kind, const std::string& bytes, const Json& value) {
+    switch (kind) {
+    case Kind::Application: return application_settings::DecodePreferences(bytes).error.empty();
+    case Kind::Dock: {
+        dock::Preferences saved;
+        return dock::Decode(bytes, saved, PathKey, true);
+    }
+    case Kind::Taskbar: {
+        taskbar::Record saved;
+        return taskbar::Decode(bytes, saved);
+    }
+    case Kind::Icons: {
+        desktop_icons::Preferences saved;
+        return desktop_icons::Decode(bytes, saved);
+    }
+    case Kind::Island: {
+        widget::Preferences saved;
+        return widget::Decode(bytes, saved, shell::DynamicIslandSession::Limits);
+    }
+    case Kind::IslandDisplay:
+        // LoadDisplay 要求 v1；可选字段逐项读取，只有 size 和 material 直接按字符串取值。
+        return value.contains("version") && value["version"] == 1 &&
+            (!value.contains("size") || value["size"].is_string()) &&
+            (!value.contains("material") || value["material"].is_string());
+    }
+    return false;
+}
+std::string ImportValue(Kind kind, const std::string& original, bool inPlace) {
+    const auto document = Object(original, kind == Kind::IslandDisplay ? 8192 : FileLimit);
+    if (inPlace) {
+        if (original.find('\0') != std::string::npos || !ValidInPlace(kind, original, document))
+            throw std::runtime_error("source-invalid");
+        return original;
+    }
     std::string bytes;
     if (kind == Kind::Application) {
         const auto decoded = application_settings::DecodePreferences(original);
@@ -169,19 +217,26 @@ bool ExistingGroup(const Group& group, const fs::path& target) {
         if (entry.path().filename().wstring().compare(0, prefix.size(), prefix) == 0) return true;
     return false;
 }
-std::vector<SavedFile> ReadSource(const Group& group, const fs::path& legacy) {
+std::vector<SavedFile> ReadSource(const Group& group, const fs::path& legacy, bool inPlace) {
     const auto primary = legacy / group.from;
     const auto backup = fs::path(primary.wstring() + L".bak");
     const bool hasPrimary = Exists(primary), hasBackup = Exists(backup);
     if (!hasPrimary && !hasBackup) return {};
     const auto valid = [&](const std::string& bytes) {
-        try { return !ImportValue(group.kind, bytes).empty(); } catch (...) { return false; }
+        try { return !ImportValue(group.kind, bytes, inPlace).empty(); }
+        catch (const Json::exception&) { return false; }
+        catch (const std::runtime_error&) { return false; }
     };
-    const auto previous = hasBackup ? Read(backup) : std::string{};
-    auto bytes = hasPrimary ? Read(primary) : std::string{};
+    const auto maximum = group.kind == Kind::IslandDisplay ? 8192 : FileLimit;
+    const auto previous = hasBackup ? Read(backup, maximum, inPlace) : std::string{};
+    auto bytes = hasPrimary ? Read(primary, maximum, inPlace) : std::string{};
     const bool backupOk = hasBackup && valid(previous);
     if (!valid(bytes)) {
-        if (!backupOk) throw std::runtime_error("source-invalid");
+        if (!backupOk) {
+            // 不兼容的平铺设置留在原处，由功能正常启用并按自身默认配置工作。
+            if (inPlace) return {};
+            throw std::runtime_error("source-invalid");
+        }
         bytes = previous;
     }
     std::vector<SavedFile> result{{group.to, std::move(bytes)}};
@@ -217,7 +272,7 @@ void StoreArchive(const fs::path& archive, const std::vector<SavedFile>& files) 
     if (!MoveFileExW(pending.c_str(), archive.c_str(), MOVEFILE_WRITE_THROUGH))
         throw std::runtime_error("archive-write");
 }
-std::vector<SavedFile> ReadArchive(const fs::path& archive, const Group& group) {
+std::vector<SavedFile> ReadArchive(const fs::path& archive, const Group& group, bool inPlace) {
     const auto manifest = Object(Read(archive / L"manifest.json", 8192), 8192);
     const std::wstring main = group.to;
     if (manifest.size() != 2 || !manifest.contains("version") || manifest["version"] != 1 ||
@@ -230,15 +285,14 @@ std::vector<SavedFile> ReadArchive(const fs::path& archive, const Group& group) 
         const auto name = fs::u8path(value.get<std::string>()).wstring();
         if ((name != main && name != main + L".bak") || !seen.insert(name).second)
             throw std::runtime_error("archive-invalid");
-        // Keep the archive byte-for-byte, but never expose an old visual
-        // profile through either the live file or its recovery backup.
-        files.push_back({name, ImportValue(group.kind, Read(archive / name))});
+        // 跨目录迁移仍重置外观；原位迁移的主文件与备份都保留原字节。
+        files.push_back({name, ImportValue(group.kind, Read(archive / name), inPlace)});
     }
     if (!seen.count(main)) throw std::runtime_error("archive-invalid");
     return files;
 }
-std::size_t CommitArchive(const fs::path& target, const fs::path& archive, const Group& group) {
-    const auto files = ReadArchive(archive, group);
+std::size_t CommitArchive(const fs::path& target, const fs::path& archive, const Group& group, bool inPlace) {
+    const auto files = ReadArchive(archive, group, inPlace);
     std::vector<fs::path> owned;
     try {
         // Check every file before publishing any additional member of the group.
@@ -271,37 +325,113 @@ std::size_t CommitArchive(const fs::path& target, const fs::path& archive, const
         throw;
     }
 }
+constexpr wchar_t LegacyClipboard[] = L"dynamic-island-preferences.json.tools";
+constexpr wchar_t Clipboard[] = L"dynamic-island.json.tools";
+constexpr std::size_t ClipboardLimit = 128u * 1024u * 1024u;
+constexpr std::size_t ClipboardImageLimit = 64u * 1024u * 1024u + 65536u;
+
+std::size_t ImportClipboard(const fs::path& legacy, const fs::path& target, const fs::path& archive) {
+    const auto complete = archive / L"clipboard-history.complete";
+    if (Exists(complete)) {
+        if (Read(complete, 8) != "1") throw std::runtime_error("archive-invalid");
+        return 0;
+    }
+    const auto from = legacy / LegacyClipboard;
+    const auto to = target / Clipboard;
+    // 剪贴板图片的编号只在对应历史内有意义，不向新历史混入旧图片。
+    if (Exists(to)) {
+        WriteNew(complete, "1");
+        return 0;
+    }
+    if (!Exists(from)) return 0;
+    const auto history = Read(from, ClipboardLimit);
+    const auto oldImages = legacy / (std::wstring(LegacyClipboard) + L".images");
+    const auto newImages = target / (std::wstring(Clipboard) + L".images");
+    Directory(oldImages, false);
+    Directory(newImages, false);
+    std::size_t copied = 0;
+    if (Exists(oldImages)) {
+        for (const auto& entry : fs::directory_iterator(oldImages)) {
+            const auto name = entry.path().filename();
+            const auto id = name.stem().wstring();
+            if (name.extension() != L".bin" || id.empty() || id.size() > 20 ||
+                id.find_first_not_of(L"0123456789") != std::wstring::npos) continue;
+            const auto output = newImages / name;
+            const auto bytes = Read(entry.path(), ClipboardImageLimit);
+            if (Exists(output)) {
+                if (Read(output, ClipboardImageLimit) != bytes) throw std::runtime_error("image-conflict");
+            } else {
+                WriteNew(output, bytes);
+                ++copied;
+            }
+        }
+    }
+    // 须先放好图片，再发布引用它们的历史；全程不解包用户加密数据。
+    WriteNew(to, history);
+    WriteNew(complete, "1");
+    return copied + 1;
+}
 void ImportSettings(const UpgradeProfilePaths& paths, UpgradeProfileResult& result) {
     const auto target = Absolute(paths.settingsRoot);
     Directory(target, true);
     if (paths.legacySettingsRoot.empty() && !paths.legacySettingsUnavailable) return;
     const auto legacy = paths.legacySettingsUnavailable ? fs::path{} : Absolute(paths.legacySettingsRoot);
-    const auto archiveRoot = target / ArchiveFolder;
+    const bool inPlace = InPlaceProfile(legacy, target);
+    result.preserveDesktopSettings = inPlace;
+    // 不重放此前跨目录迁移的暂存内容，两种迁移的发布规则不同。
+    const auto archiveRoot = target / (inPlace ? InPlaceArchiveFolder : ArchiveFolder);
     Directory(archiveRoot, true);
-    for (const auto& group : Groups) {
-        try {
+    const auto attempt = [&](const wchar_t* id, const wchar_t* file, const auto& work) {
+        try { work(); }
+        catch (const std::exception& error) {
+            result.deferredSettings.insert(file);
+            if (!result.settingsError.empty()) result.settingsError += ",";
+            result.settingsError += fs::path(id).u8string() + "/" + error.what();
+        }
+    };
+    const auto import = [&](const Group& group) {
+        attempt(group.id, group.to, [&] {
             const auto archive = archiveRoot / group.id;
             Directory(archive, false);
             if (Exists(archive / L"complete")) {
                 if (Read(archive / L"complete", 8) != "1") throw std::runtime_error("archive-invalid");
-                continue;
+                return;
             }
             if (!Exists(archive)) {
-                if (ExistingGroup(group, target)) continue;
+                if (ExistingGroup(group, target)) return;
                 if (paths.legacySettingsUnavailable) throw std::runtime_error("source-unavailable");
                 Directory(legacy, false);
-                if (!Exists(legacy)) continue;
-                const auto files = ReadSource(group, legacy);
-                if (files.empty()) continue;
+                if (!Exists(legacy)) return;
+                const auto files = ReadSource(group, legacy, inPlace);
+                if (files.empty()) return;
                 StoreArchive(archive, files);
             }
-            result.importedFiles += CommitArchive(target, archive, group);
-        } catch (const std::exception& error) {
-            result.deferredSettings.insert(group.to);
-            if (!result.settingsError.empty()) result.settingsError += ",";
-            result.settingsError += fs::path(group.id).u8string() + "/" + error.what();
+            result.importedFiles += CommitArchive(target, archive, group, inPlace);
+        });
+    };
+    for (const auto& group : Groups) import(group);
+    if (!inPlace) return;
+    for (const auto& group : InPlaceGroups) import(group);
+    attempt(L"clipboard-history", Clipboard, [&] {
+        result.importedFiles += ImportClipboard(legacy, target, archiveRoot);
+    });
+    constexpr wchar_t toolsSettings[] = L"dynamic-island.json.tools-settings";
+    attempt(L"clipboard-settings", toolsSettings, [&] {
+        const auto complete = archiveRoot / L"clipboard-settings.complete";
+        if (Exists(complete)) {
+            if (Read(complete, 8) != "1") throw std::runtime_error("archive-invalid");
+            return;
         }
-    }
+        const auto to = target / toolsSettings;
+        if (!Exists(to)) {
+            const auto from = legacy / L"dynamic-island-preferences.json.tools-settings";
+            Directory(legacy, false);
+            if (!Exists(from)) return;
+            WriteNew(to, Read(from, 1024));
+            ++result.importedFiles;
+        }
+        WriteNew(complete, "1");
+    });
 }
 
 // Only the visual defaults are shared across installations. Build the Dock
@@ -470,6 +600,11 @@ bool ApplyDesktopDefaults120(const fs::path& settingsRoot, UpgradeProfileResult&
         const auto complete = archive / L"complete";
         if (Exists(complete)) return Read(complete, 8) == "1";
         Directory(archive, true);
+        if (profile.preserveDesktopSettings) {
+            // 即使以后清理平铺目录，也不再用默认外观重置这个用户目录。
+            WriteNew(complete, "1");
+            return true;
+        }
         constexpr DesktopFile files[] = {
             {L"dock.json", 1, ResetDock, true}, {L"taskbar.json", 2, ResetTaskbar},
             {L"desktop-icons.json", 1, ResetIcons, true}, {L"menu-bar.json", menu_bar::PreferencesVersion, ResetMenu},

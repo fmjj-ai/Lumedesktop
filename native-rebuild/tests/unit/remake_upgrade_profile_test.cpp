@@ -13,6 +13,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 namespace fs = std::filesystem;
@@ -264,6 +265,90 @@ void MarkerErrors(const fs::path& root) {
     Check(!PrepareUpgradeProfile(invalid).ok, "relative profile roots are rejected");
 }
 
+Fixture InPlaceFixture(const fs::path& root) {
+    Fixture fixture(root);
+    fixture.paths.legacySettingsRoot = root / L"Data";
+    fixture.paths.settingsRoot = fixture.paths.legacySettingsRoot / L"S-1-5-21-1-2-3-1000";
+    return fixture;
+}
+void InPlaceImport(const fs::path& root) {
+    const auto fixture = InPlaceFixture(root / L"in-place");
+    BasicSource(fixture);
+    const auto& old = fixture.paths.legacySettingsRoot;
+    const auto& current = fixture.paths.settingsRoot;
+    auto dock = nlohmann::json::parse(Dock(false));
+    dock["iconScale"] = 75;
+    dock["frosted"] = true;
+    Put(old / "dock-preferences.json", dock.dump());
+    const std::string history("history\0opaque", 14), image("image\0opaque", 12);
+    const std::string tools = R"({"version":1,"preferences":{"clipboardEnabled":true,"stashEnabled":false,"clipboardLimit":50}})";
+    Put(old / "dynamic-island-preferences.json.tools", history);
+    Put(old / "dynamic-island-preferences.json.tools.images/17.bin", image);
+    Put(old / "dynamic-island-preferences.json.tools.images/notes.bin", "ignore");
+    Put(old / "dynamic-island-preferences.json.tools.images/18.bin.tmp", "ignore");
+    Put(old / "dynamic-island-preferences.json.tools-settings", tools);
+    Put(fixture.paths.legacyAccountRoot / "account.device", "original-device");
+    auto profile = PrepareUpgradeProfile(fixture.paths);
+    Check(profile.ok && profile.importedFiles == 10 && profile.selectedAccountRoot == fixture.paths.legacyAccountRoot,
+        "in-place import continues the original account and copies six settings groups plus a backup and clipboard");
+    Check(remake::ApplyDesktopDefaults120(current, profile), "in-place upgrade does not run desktop resets");
+    const std::pair<const char*, const char*> files[] = {
+        {"application-settings.json", "application-settings.json"}, {"dock-preferences.json", "dock.json"},
+        {"dock-preferences.json.bak", "dock.json.bak"}, {"taskbar-state.json", "taskbar.json"},
+        {"desktop-icons-preferences.json", "desktop-icons.json"}, {"dynamic-island-preferences.json", "dynamic-island.json"},
+        {"dynamic-island-preferences-display.json", "dynamic-island-display.json"}
+    };
+    for (const auto& [source, target] : files)
+        Check(fs::exists(current / target) && Get(current / target) == Get(old / source), "preserve original setting bytes");
+    Check(Get(current / "upgrade-profile-in-place-v1/dock/dock.json") == dock.dump(), "keep the original in the archive");
+    Check(Get(current / "dynamic-island.json.tools") == history &&
+        Get(current / "dynamic-island.json.tools.images/17.bin") == image &&
+        Get(current / "dynamic-island.json.tools-settings") == tools &&
+        !fs::exists(current / "dynamic-island.json.tools.images/notes.bin") &&
+        !fs::exists(current / "dynamic-island.json.tools.images/18.bin.tmp") &&
+        !fs::exists(current / "dynamic-island-notifications.json"), "continue opaque clipboard data but never reminders");
+
+    Put(current / "dock.json", Dock());
+    Put(current / "dynamic-island.json.tools", "new history");
+    Put(current / "dynamic-island.json.tools.images/17.bin", "new image");
+    Put(current / "dynamic-island.json.tools-settings", "new clipboard settings");
+    Put(old / "dynamic-island-preferences.json.tools.images/19.bin", "late old image");
+    profile = PrepareUpgradeProfile(fixture.paths);
+    Check(profile.ok && !profile.importedFiles && remake::ApplyDesktopDefaults120(current, profile) &&
+        Get(current / "dock.json") == Dock() && Get(current / "dynamic-island.json.tools") == "new history" &&
+        Get(current / "dynamic-island.json.tools.images/17.bin") == "new image" &&
+        Get(current / "dynamic-island.json.tools-settings") == "new clipboard settings" &&
+        !fs::exists(current / "dynamic-island.json.tools.images/19.bin"), "rerunning never overwrites or merges newer data");
+    fs::remove(current / "dynamic-island.json.tools");
+    fs::remove(current / "dynamic-island.json.tools-settings");
+    Check(PrepareUpgradeProfile(fixture.paths).ok && !fs::exists(current / "dynamic-island.json.tools") &&
+        !fs::exists(current / "dynamic-island.json.tools-settings"), "cleared clipboard data is not resurrected");
+}
+void InPlaceUnsupported(const fs::path& root) {
+    const auto fixture = InPlaceFixture(root / L"in-place-unsupported");
+    BasicSource(fixture);
+    const auto& old = fixture.paths.legacySettingsRoot;
+    const auto& current = fixture.paths.settingsRoot;
+    Put(old / "dynamic-island-preferences.json", R"({"version":99})");
+    Put(old / "dynamic-island-preferences-display.json", R"({"version":1,"material":false})");
+    Put(old / "desktop-icons-preferences.json", std::string(512 * 1024 + 1, 'x'));
+    Put(current / "dock.json", Dock(false));
+    Put(current / "dynamic-island.json.tools", "existing history");
+    Put(current / "dynamic-island.json.tools-settings", "existing settings");
+    Put(old / "dynamic-island-preferences.json.tools", "old history");
+    Put(old / "dynamic-island-preferences.json.tools.images/17.bin", "old image");
+    auto profile = PrepareUpgradeProfile(fixture.paths);
+    Check(profile.ok && profile.CanRestore(L"dynamic-island.json") && profile.CanRestore(L"dynamic-island-display.json") &&
+        profile.CanRestore(L"desktop-icons.json") && remake::ApplyDesktopDefaults120(current, profile) &&
+        !fs::exists(current / "dynamic-island.json") && !fs::exists(current / "dynamic-island-display.json") &&
+        !fs::exists(current / "desktop-icons.json") && Get(current / "taskbar.json") == Taskbar() &&
+        Get(current / "dock.json") == Dock(false) && !fs::exists(current / "dock.json.bak"),
+        "unsupported source formats do not disable features, and existing groups still win");
+    Check(Get(current / "dynamic-island.json.tools") == "existing history" &&
+        Get(current / "dynamic-island.json.tools-settings") == "existing settings" &&
+        !fs::exists(current / "dynamic-island.json.tools.images"), "existing clipboard history is never mixed with old images");
+}
+
 void DesktopDefaults(const fs::path& root) {
     const auto key = [](std::string_view path) { return std::string(path); };
     const auto verify = [&](const fs::path& path, bool hasContent) {
@@ -403,6 +488,8 @@ int main(int argc, char** argv) {
         InterruptedCommit(root);
         MarkerErrors(root);
         DpapiContinuation(root);
+        InPlaceImport(root);
+        InPlaceUnsupported(root);
         DesktopDefaults(root);
         DesktopDefaultsRetry(root);
         std::cout << "PASS: profile import, fresh and upgraded desktop, preservation, recovery, retry, logout\n";

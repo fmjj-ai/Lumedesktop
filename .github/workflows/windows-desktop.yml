@@ -33,7 +33,7 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/innounp"
           # 由 Prepare-Runtime 和 Prepare-Taskbar 校验安装器和每项依赖，不执行安装器。
           Invoke-WebRequest 'https://github.com/HloongDev/Lumedesktop/releases/download/v1.2.0/LumeSetup-1.2.0.exe' -OutFile "$env:RUNNER_TEMP/LumeSetup-1.2.0.exe"
-      - name: 编译、打包并解包核验，运行启动台和灵动岛测试
+      - name: 编译、打包并解包核验，运行启动台、灵动岛和迁移测试
         run: |
           $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -43,11 +43,18 @@ jobs:
           $env:VSLANG = '1033'
           ./Build.ps1 -Installer "$env:RUNNER_TEMP/LumeSetup-1.2.0.exe" -InnoUnp "$env:RUNNER_TEMP/innounp/innounp.exe"
           $bin = 'build-artifacts/native-rebuild/settings-shell'
-          $tests = @('lume-island-tools-session-test', 'lume-island-notification-session-test', 'lume-remake-island-test', 'lume-remake-dock-test', 'lume-island-anchor-test', 'lume-launchpad-fullscreen-test', 'lume-remake-upgrade-startup-test')
+          $tests = @('lume-island-tools-session-test', 'lume-island-notification-session-test', 'lume-remake-island-test', 'lume-remake-dock-test', 'lume-island-anchor-test', 'lume-launchpad-fullscreen-test', 'lume-remake-upgrade-startup-test', 'lume-remake-user-storage-test', 'lume-remake-upgrade-profile-test')
           cmake --build $bin --target $tests
           if ($LASTEXITCODE) { throw '单元测试编译失败。' }
-          ctest --test-dir $bin --output-on-failure --no-tests=error -R '^lume-(island-(tools|notification)-session-test|island-anchor-test|remake-(dock|island|upgrade-startup)|launchpad-fullscreen)$'
+          ctest --test-dir $bin --output-on-failure --no-tests=error -R '^lume-(island-(tools|notification)-session-test|island-anchor-test|remake-(dock|island|upgrade-startup|upgrade-profile|user-storage)|launchpad-fullscreen)$'
           if ($LASTEXITCODE) { throw '回归测试失败。' }
+          try {
+            ./native-rebuild/tests/scripts/test-inplace-install.ps1
+            '通过：拒绝未确认的替换与异地安装、原位升级、重复安装、保留数据和快捷方式检查。' >> $env:GITHUB_STEP_SUMMARY
+          } catch {
+            "覆盖安装验证失败：$($_.Exception.Message)" >> $env:GITHUB_STEP_SUMMARY
+            throw
+          }
       - name: 整理本次提交的产物和校验值
         run: |
           $reports = @(Get-ChildItem 'build-artifacts/native-rebuild/package-remake/*/verification.json')

@@ -364,6 +364,84 @@ void OldLocationRecords(const fs::path& area) {
                "legacy automatic locations follow the executable without losing content");
     }
 }
+
+void RecoverMissingOrbitDeskStores(const fs::path& area) {
+    const Profile profile(area);
+    const auto program = area / "LuMe", previous = area / "OrbitDeskNative";
+    fs::create_directory(program);
+    fs::create_directory(previous);
+    UserStorage old;
+    Expect(old.Initialize(previous, profile.local, false), "record the previous automatic locations");
+    Put(previous / "Data" / "original.json", "old sibling data");
+    Put(program / "Data" / "original.json", "old flat settings");
+    Put(program / "Wallpapers" / "library.json", "old flat library");
+    Expect(fs::remove(old.Directory(false)) && fs::remove(old.Directory(true)) &&
+           fs::remove(previous / "Wallpapers"), "lose both active paths at different levels");
+
+    UserStorage seed;
+    Expect(seed.Initialize(program, area / "seed-profile", false), "prepare an owned destination");
+    Put(seed.Directory(false) / "keep.json", "already at the destination");
+    Expect(fs::remove(seed.Directory(true)), "leave the wallpaper destination to be recreated");
+    const auto preview = profile.local / "Settings" / "Wallpapers" / "media" / "preview.jpg";
+    Put(preview, "preview wallpaper");
+
+    UserStorage restored;
+    Expect(restored.Initialize(program, profile.local) &&
+           restored.Directory(false) == seed.Directory(false) && restored.Directory(true) == seed.Directory(true) &&
+           Read(restored.Directory(false) / "keep.json") == "already at the destination" &&
+           Read(restored.Directory(true) / "media" / "preview.jpg") == "preview wallpaper",
+           "recover both records, reusing owned settings and seeding missing wallpapers");
+    for (const bool wallpaper : {false, true}) {
+        const auto file = profile.local / (wallpaper ? "wallpaper-location-v1.json" : "data-location-v1.json");
+        const auto record = nlohmann::json::parse(Read(file));
+        Expect(record.at("active") == restored.Directory(wallpaper).u8string() && record.at("custom") == false &&
+               record.at("pending") == "" && record.at("pendingDefault") == false && !restored.MoveFailed(wallpaper),
+               "persist the repaired automatic selection without a pending move");
+    }
+    Expect(Read(previous / "Data" / "original.json") == "old sibling data" &&
+           Read(program / "Data" / "original.json") == "old flat settings" &&
+           Read(program / "Wallpapers" / "library.json") == "old flat library" &&
+           Read(preview) == "preview wallpaper", "keep all original and preview files in place");
+    UserStorage restarted;
+    Expect(restarted.Initialize(program, profile.local, false) &&
+           restarted.Directory(false) == restored.Directory(false) && restarted.Directory(true) == restored.Directory(true),
+           "reopen both repaired locations");
+}
+
+void RejectOtherMissingStores(const fs::path& area) {
+    const Profile profile(area);
+    UserStorage seed;
+    profile.Start(seed);
+    const auto sid = seed.Directory(false).filename();
+    const auto program = area / "lume", previous = area / "OrbitDeskNative";
+    const auto active = previous / "Data" / sid;
+    const auto record = profile.local / "data-location-v1.json";
+    fs::create_directory(program);
+    const auto rejected = [&](const fs::path& running, const fs::path& path, bool custom,
+                              const fs::path& pending, bool pendingDefault, const char* reason) {
+        const auto bytes = nlohmann::json{{"version", 1}, {"active", path.u8string()}, {"custom", custom},
+            {"pending", pending.u8string()}, {"pendingDefault", pendingDefault}}.dump();
+        Put(record, bytes);
+        UserStorage storage;
+        Expect(!storage.Initialize(running, profile.local) && Read(record) == bytes &&
+               !fs::exists(program / "Data"), reason);
+    };
+    rejected(program, active, true, {}, false, "keep a missing custom location");
+    rejected(program, active, false, program / "Data" / sid, false, "keep a pending destination");
+    rejected(program, active, false, {}, true, "keep a pending default flag");
+    rejected(program, area / "Unrelated" / "Data" / sid, false, {}, false, "reject an unrelated installation");
+    rejected(program, area / "other" / "OrbitDeskNative" / "Data" / sid, false, {}, false, "reject a different parent");
+    rejected(program, previous / "Data" / "other-user", false, {}, false, "reject a different user");
+    auto malformed = active.wstring();
+    malformed.push_back(L'\0');
+    malformed += L"extra";
+    rejected(program, fs::path(malformed), false, {}, false, "reject a path with an embedded null");
+    rejected(program, previous / "Wallpapers" / sid, false, {}, false, "reject a different store");
+    rejected(profile.program, active, false, {}, false, "require a running directory named lume");
+    Put(active, "occupied by a file");
+    rejected(program, active, false, {}, false, "do not treat an existing file as a missing directory");
+    Expect(Read(active) == "occupied by a file", "preserve the obstructing file");
+}
 } // namespace
 
 int main() {
@@ -385,6 +463,8 @@ int main() {
         IndependentChoices(root / "manual");
         RetrySelection(root / "retry");
         OldLocationRecords(root / "old-routes");
+        RecoverMissingOrbitDeskStores(root / "orbitdesk-recovery");
+        RejectOtherMissingStores(root / "orbitdesk-boundaries");
         Expect(fs::canonical(root).parent_path() == build, "fixture remains in this build tree");
         fs::remove_all(root);
         std::cout << "PASS: original and preview locations, shared and offline roots, custom choices, retry and fallback\n";

@@ -108,16 +108,18 @@ if ($installerSource -match '(?im)^[ \t]*(?:Name|Source):[^\r\n]*;\s*Permissions
     !$installerSource.Contains('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;FA;;;CO)(A;;0x1000A4;;;BU)')) {
     throw 'The installer must preserve existing ACLs and allow users to create only their own storage directories.'
 }
-if ($installerSource -notmatch '(?m)^SetupMutex=Local\\OrbitDesk\.Native\.Setup\.v1\r?$' -or
+if ($installerSource -notmatch '(?m)^SetupMutex=Local\\OrbitDesk\.Native\.Setup\.v1,Local\\Lume\.Remake\.Setup\.v1\r?$' -or
     $installerSource -match '(?m)^AppMutex=' -or
     $installerSource -notmatch '#include "installer_shutdown_common\.iss"') {
     throw 'Missing automatic upgrade shutdown or setup instance protection.'
 }
 # innounp omits some default directives from the reconstructed script.
 if ($installerSource -notmatch '(?m)^UsePreviousAppDir=yes\r?$' -or
-    $installerSource -notmatch '(?m)^DisableDirPage=no\r?$' -or
+    $installerSource -notmatch '(?m)^DisableDirPage=yes\r?$' -or
+    $installerSource -notmatch '(?m)^UninstallLogMode=append\r?$' -or
+    !$installerSource.Contains("Result := 'D:\lume';") -or
     $installerSource -notmatch '(?m)^PrivilegesRequired=admin\r?$') {
-    throw 'Expected an always selectable manual installation directory, the existing installation path and administrator installation support.'
+    throw '安装器必须沿用原安装位置和卸载记录，并以管理员权限安装。'
 }
 $iscc = if ($env:LUME_ISCC) { $env:LUME_ISCC } else { Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe' }
 $innounp = if ($env:LUME_INNOUNP) { $env:LUME_INNOUNP } else {
@@ -288,7 +290,7 @@ foreach ($name in 'Data', 'Wallpapers') {
         throw "Extracted installer must retain the $name directory on uninstall."
     }
 }
-if ($settings -notcontains 'AppId={{BA1791A5-EBE1-4A2B-91A5-FC1846E00120}' -or
+if ($settings -notcontains 'AppId={{8B29B016-65A4-4F35-8F0A-F6D7B9C10101}' -or
     $settings -cnotcontains 'AppName=OrbitDesk' -or
     $settings -notcontains "AppVersion=$version" -or
     $settings -notcontains 'DefaultDirName={code:DefaultLumeDir}' -or

@@ -64,6 +64,21 @@ bool PrivateFolder(const fs::path& path, const std::wstring& sid) {
     return ok != FALSE;
 }
 const wchar_t* StoreName(bool wallpaper) { return wallpaper ? L"Wallpapers" : L"Data"; }
+bool MissingOrbitDeskStore(const fs::path& program, const fs::path& active,
+                           bool wallpaper, const std::wstring& user) {
+    if (!Same(program.filename(), L"lume") || active.native().find(L'\0') != std::wstring::npos ||
+        !Same(active, program.parent_path() / L"OrbitDeskNative" / StoreName(wallpaper) / user)) return false;
+    const auto folder = active.parent_path();
+    const auto previous = folder.parent_path();
+    if (!SafeFolder(previous.parent_path())) return false;
+    // 从已验证的共同父目录逐级检查；只有普通目录下的名称确实不存在才能接续。
+    for (const auto* path : {&previous, &folder, &active}) {
+        const auto attributes = GetFileAttributesW(path->c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) return GetLastError() == ERROR_FILE_NOT_FOUND;
+        if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    }
+    return false;
+}
 // The original picker accepted arbitrary folder names, even the same folder
 // for both stores. Never use its loose files as the new shell's writable store.
 fs::path PrivatePath(bool wallpaper, const fs::path& folder, const std::wstring& sid) {
@@ -214,21 +229,27 @@ bool UserStorage::Open(bool wallpaper, bool importPreview, const OriginalLocatio
         store.custom = data.value("custom",false);
         store.pending = fs::u8path(data.value("pending",std::string{}));
         store.pendingDefault = data.value("pendingDefault",false);
-        const auto valid = [&](const fs::path& path) {
-            return path.is_absolute() && Same(path,Target(wallpaper,path.parent_path().parent_path()));
-        };
-        if ((!store.custom && !valid(store.active)) || !Owned(store.active,user_,wallpaper) ||
-            !Writable(store.active)) return false;
-        if (!store.pending.empty()) {
-            if (!valid(store.pending)) return false;
-            if (!store.pendingDefault) destination = store.pending;
-        } else if (store.custom) return true;
-        if (Same(store.active,destination)) {
-            if (store.pending.empty()) return true;
-            store.custom = !store.pendingDefault;
-            store.pendingDefault = false;
-            store.pending.clear();
-            return Save(wallpaper,store);
+        if (!store.custom && store.pending.empty() && !store.pendingDefault &&
+            MissingOrbitDeskStore(program_,store.active,wallpaper,user_)) {
+            // 只清空内存中的失效位置，交给首次选择流程写入记录，不清理旧目录。
+            store.active.clear();
+        } else {
+            const auto valid = [&](const fs::path& path) {
+                return path.is_absolute() && Same(path,Target(wallpaper,path.parent_path().parent_path()));
+            };
+            if ((!store.custom && !valid(store.active)) || !Owned(store.active,user_,wallpaper) ||
+                !Writable(store.active)) return false;
+            if (!store.pending.empty()) {
+                if (!valid(store.pending)) return false;
+                if (!store.pendingDefault) destination = store.pending;
+            } else if (store.custom) return true;
+            if (Same(store.active,destination)) {
+                if (store.pending.empty()) return true;
+                store.custom = !store.pendingDefault;
+                store.pendingDefault = false;
+                store.pending.clear();
+                return Save(wallpaper,store);
+            }
         }
     }
 

@@ -15,7 +15,7 @@ namespace {
 using application_settings::StartupEntry;
 using application_settings::SameStartupEntry;
 using Microsoft::WRL::ComPtr;
-constexpr wchar_t Canonical[] = L"OrbitDesk", Preview[] = L"OrbitDesk.Preview";
+constexpr wchar_t Canonical[] = L"OrbitDesk", Preview[] = L"OrbitDesk.Preview", Official[] = L"Lume";
 constexpr wchar_t RunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t ApprovalKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 bool SamePath(std::wstring left, std::wstring right) {
@@ -29,21 +29,23 @@ bool Owned(const std::wstring& path, const std::wstring& executable, const std::
     const auto current = std::filesystem::path(executable).parent_path();
     return SamePath(path, (current / L"LumeRemake.exe").wstring());
 }
-bool Owned(const StartupEntry& value, const std::wstring& executable, const std::wstring& previous) {
+std::wstring TrayExecutable(const StartupEntry& value) {
     if (!value.exists || value.type != REG_SZ || value.bytes.size() < 4 ||
-        value.bytes.size() % sizeof(wchar_t)) return false;
+        value.bytes.size() % sizeof(wchar_t)) return {};
     std::wstring text(value.bytes.size() / sizeof(wchar_t), L'\0');
     std::memcpy(text.data(), value.bytes.data(), value.bytes.size());
-    if (text.back() != L'\0') return false;
+    if (text.back() != L'\0') return {};
     text.pop_back();
-    if (text.find(L'\0') != std::wstring::npos || text.empty() || text.front() != L'"') return false;
+    if (text.find(L'\0') != std::wstring::npos || text.empty() || text.front() != L'"') return {};
     const auto close = text.find(L'"', 1);
-    if (close == std::wstring::npos || text.substr(close + 1) != L" --tray-only") return false;
-    return Owned(text.substr(1, close - 1), executable, previous);
+    if (close == std::wstring::npos || text.substr(close + 1) != L" --tray-only") return {};
+    return text.substr(1, close - 1);
 }
-bool Owned(const UpgradeStartupTask& task, const std::wstring& executable, const std::wstring& previous) {
-    return task.exists && task.currentUser && task.interactive && task.arguments == L"--tray-only" &&
-        Owned(task.executable, executable, previous);
+bool Owned(const StartupEntry& value, const std::wstring& executable, const std::wstring& previous) {
+    return Owned(TrayExecutable(value), executable, previous);
+}
+bool TrayTask(const UpgradeStartupTask& task) {
+    return task.exists && task.currentUser && task.interactive && task.arguments == L"--tray-only";
 }
 bool SameTask(const UpgradeStartupTask& a, const UpgradeStartupTask& b) {
     return a.exists == b.exists && a.currentUser == b.currentUser && a.interactive == b.interactive &&
@@ -212,32 +214,49 @@ UpgradeStartupResult UpgradeStartup(UpgradeStartupPort& port, const std::wstring
             return fail("startup-read");
         const bool previewOwned = Owned(preview, executable, previousPreviewExecutable);
         if (canonical.exists && !Owned(canonical, executable, {})) {
-            // An original installation elsewhere remains the owner of Lume.
-            // Preserve both namespaces for the existing settings error handling.
-            result.ok = true;
-            return result;
-        }
-        if (preview.exists && !previewOwned) {
+            // 目标名称已被其他安装占用，不迁移任何来源。
             result.ok = true;
             return result;
         }
         UpgradeStartupTask previewTask;
-        if (!port.ReadTask(Preview, previewTask))
+        if ((!preview.exists || previewOwned) && !port.ReadTask(Preview, previewTask))
             return fail("startup-task-read");
-        const bool taskOwned = Owned(previewTask, executable, previousPreviewExecutable);
-        if (!previewOwned && !taskOwned) {
+        const bool previewTaskOwned = TrayTask(previewTask) &&
+            Owned(previewTask.executable, executable, previousPreviewExecutable);
+
+        StartupEntry official, officialApproval;
+        UpgradeStartupTask officialTask;
+        bool officialOwned = false, officialTaskOwned = false;
+        // 官方版只认本目录的 LumeShell.exe，不借用预览版的路径规则。
+        if (SamePath(std::filesystem::path(executable).filename().wstring(), L"LumeShell.exe")) {
+            if (!port.ReadValue(Official, false, official)) return fail("startup-read");
+            officialOwned = SamePath(TrayExecutable(official), executable);
+            if (!official.exists || officialOwned) {
+                if (port.ReadTask(Official, officialTask)) {
+                    officialTaskOwned = TrayTask(officialTask) && SamePath(officialTask.executable, executable);
+                } else if (officialOwned) {
+                    // 已确认有旧启动项，先查清任务再写；没有旧 Run 项时，仅探测孤立任务。
+                    return fail("startup-task-read");
+                }
+            }
+            if ((officialOwned || officialTaskOwned) && !port.ReadValue(Official, true, officialApproval))
+                return fail("startup-read");
+        }
+        if (!previewOwned && !previewTaskOwned && !officialOwned && !officialTaskOwned) {
             result.ok = true;
             return result;
         }
-        // A Windows-disabled preview must stay disabled after changing its name.
-        // Prefer an existing canonical disabled record byte for byte.
+        // 优先保留目标已有的禁用记录；旧项的禁用记录也按原字节接续。
         auto approval = canonicalApproval;
-        if (!Disabled(canonicalApproval) && Disabled(previewApproval)) approval = previewApproval;
-        else if (!canonicalApproval.exists && previewApproval.exists) approval = previewApproval;
+        const auto mergeApproval = [&](const StartupEntry& source) {
+            if ((!Disabled(approval) && Disabled(source)) || (!approval.exists && source.exists)) approval = source;
+        };
+        if (previewOwned || previewTaskOwned) mergeApproval(previewApproval);
+        if (officialOwned || officialTaskOwned) mergeApproval(officialApproval);
         const bool enabled = savedAutostart.value_or(true);
-        if (taskOwned && !previewTask.enabled && !canonical.exists && !Disabled(approval)) {
-            // A disabled task has no StartupApproved record of its own. Keep
-            // that disabled choice when the Run namespace becomes canonical.
+        if (!Disabled(approval) && ((officialTaskOwned && !officialTask.enabled) ||
+                (previewTaskOwned && !previewTask.enabled && !canonical.exists))) {
+            // 计划任务的禁用状态没有对应的 Run 记录，需要写入目标禁用标记。
             approval = {true, REG_BINARY, std::vector<std::uint8_t>(12, 0)};
             approval.bytes[0] = 3;
         }
@@ -250,15 +269,21 @@ UpgradeStartupResult UpgradeStartup(UpgradeStartupPort& port, const std::wstring
             if (!port.ReplaceValue(Canonical, false, canonical, desired)) return fail("startup-write");
             result.changed = true;
         }
-        // The canonical task is reconciled by the existing Lume startup adapter.
-        // Retire the preview's matching Run value and task only after the target
-        // state is durable. Failure leaves a retryable source instead of a gap.
-        if (taskOwned && !port.RemoveTask(Preview, previewTask)) return fail("startup-task-retire");
-        if (taskOwned) result.changed = true;
-        if (previewOwned) {
-            if (!port.ReplaceValue(Preview, false, preview, {})) return fail("startup-retire");
+        // 目标写入成功后才退役已确认归属的旧任务和 Run 项；目标任务由现有适配器同步。
+        const auto retireTask = [&](std::wstring_view name, const UpgradeStartupTask& task) {
+            if (!port.RemoveTask(name, task)) return false;
             result.changed = true;
-        }
+            return true;
+        };
+        const auto retireRun = [&](std::wstring_view name, const StartupEntry& entry) {
+            if (!port.ReplaceValue(name, false, entry, {})) return false;
+            result.changed = true;
+            return true;
+        };
+        if ((previewTaskOwned && !retireTask(Preview, previewTask)) ||
+            (officialTaskOwned && !retireTask(Official, officialTask))) return fail("startup-task-retire");
+        if ((previewOwned && !retireRun(Preview, preview)) ||
+            (officialOwned && !retireRun(Official, official))) return fail("startup-retire");
         result.ok = true;
         return result;
     } catch (...) { return fail("startup-migration"); }

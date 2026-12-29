@@ -7,6 +7,7 @@
 namespace lume::remake {
 struct UpgradeProfilePaths {
     std::filesystem::path legacySettingsRoot;
+    // 生产调用传入 UserStorage 已校验的当前用户私有目录。
     std::filesystem::path settingsRoot;
     std::filesystem::path remakeAccountRoot;
     std::filesystem::path legacyAccountRoot;
@@ -25,6 +26,8 @@ struct UpgradeProfileResult {
     // A session starting with a missing file may save a fresh profile and
     // inadvertently block the next attempt to import this group.
     std::set<std::wstring> deferredSettings;
+    // 原位接续时保留当前用户的桌面外观，不执行一次性外观重置。
+    bool preserveDesktopSettings = false;
     bool CanRestore(const wchar_t* name) const {
         return (settingsError.empty() || !deferredSettings.empty()) && !deferredSettings.count(name);
     }

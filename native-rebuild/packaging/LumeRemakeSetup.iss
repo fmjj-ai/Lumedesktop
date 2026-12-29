@@ -23,18 +23,20 @@ SignedUninstaller=yes
 SignedUninstallerDir={#SignedUninstallerDirectory}
 SignToolRetryCount=1
 #endif
-AppId={{BA1791A5-EBE1-4A2B-91A5-FC1846E00120}
+; 沿用原版的安装记录和卸载日志，产品名称、发布者和图标仍属于定制版。
+AppId={{8B29B016-65A4-4F35-8F0A-F6D7B9C10101}
+UninstallLogMode=append
 AppName={#RemakeName}
 AppVersion={#RemakeVersion}
 AppPublisher={#RemakeName}
-SetupMutex=Local\OrbitDesk.Native.Setup.v1
+SetupMutex=Local\OrbitDesk.Native.Setup.v1,Local\Lume.Remake.Setup.v1
 PrivilegesRequired=admin
-PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 DefaultDirName={code:DefaultLumeDir}
-DisableDirPage=no
+DisableDirPage=yes
 UsePreviousAppDir=yes
 UsePreviousTasks=yes
+UsePreviousGroup=no
 DisableProgramGroupPage=yes
 DefaultGroupName={#RemakeName}
 CloseApplications=no
@@ -151,7 +153,8 @@ Filename: "{app}\LumeShell.exe"; WorkingDir: "{app}"; Flags: nowait skipifnotsil
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
-  ProductUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{BA1791A5-EBE1-4A2B-91A5-FC1846E00120}_is1';
+  ProductUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8B29B016-65A4-4F35-8F0A-F6D7B9C10101}_is1';
+  StandaloneUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{BA1791A5-EBE1-4A2B-91A5-FC1846E00120}_is1';
 
 #include "installer_shutdown_common.iss"
 #include "installer_notification_identity.iss"
@@ -229,32 +232,12 @@ begin
   end;
 end;
 
-function RegisteredDirectory(Root: Integer; const Key, Path: String): Boolean;
-var
-  Previous: String;
-begin
-  Result := RegQueryStringValue(Root, Key, 'Inno Setup: App Path', Previous) and
-    (CompareText(RemoveBackslashUnlessRoot(Previous), RemoveBackslashUnlessRoot(Path)) = 0);
-end;
-
-function IsInstalledLume(const Path: String): Boolean;
-begin
-  Result := RegisteredDirectory(HKLM32, ProductUninstallKey, Path) or
-    RegisteredDirectory(HKLM64, ProductUninstallKey, Path) or
-    RegisteredDirectory(HKCU, ProductUninstallKey, Path);
-end;
-
-function CanUseInstallDir(const Path: String): Boolean;
+function CanUseFreshDir(const Path: String): Boolean;
 var
   Entry: TFindRec;
 begin
   Result := False;
-  if (Length(Path) <= 3) or FileExists(Path) then Exit;
-  if IsInstalledLume(Path) then
-  begin
-    Result := True;
-    Exit;
-  end;
+  if FileExists(Path) then Exit;
   if not DirExists(Path) then
   begin
     Result := True;
@@ -283,29 +266,95 @@ function DefaultLumeDir(Param: String): String;
 begin
   if GetDriveTypeW('D:\') = 3 then
   begin
-    Result := 'D:\OrbitDeskNative';
+    Result := 'D:\lume';
     Exit;
   end;
-  Result := ExpandConstant('{localappdata}\Programs\OrbitDeskNative');
+  Result := ExpandConstant('{localappdata}\Programs\lume');
+end;
+
+function ConfirmReplacement(const Target: String): Boolean;
+begin
+  if WizardSilent then
+    Result := ExpandConstant('{param:REPLACELUME|0}') = '1'
+  else
+    Result := SuppressibleMsgBox('是否用非官方定制版 OrbitDesk 替换 Lume 1.2.0？' + #13#10#13#10 +
+      '安装位置：' + Target + #13#10 +
+      '将关闭此目录中的 Lume，沿用现有安装记录，保留 Data 和 Wallpapers。' + #13#10 +
+      '安装后请通过 OrbitDesk 快捷方式启动。选择“否”不会更改原安装。',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+end;
+
+function CheckDestination(const Target: String): String;
+var
+  Previous, Publisher, Version, ShellVersion: String;
+  Updating, Missing: Boolean;
+begin
+  Result := '';
+  Updating := ExpandConstant('{param:LUMEUPDATE|0}') = '1';
+  if RegKeyExists(HKLM32, StandaloneUninstallKey) or RegKeyExists(HKLM64, StandaloneUninstallKey) or
+     RegKeyExists(HKCU, StandaloneUninstallKey) then
+    Result := '检测到独立安装的 OrbitDesk。请先备份其数据并卸载独立版，保留 Lume 原安装。'
+  else if RegKeyExists(HKCU, ProductUninstallKey) or RegKeyExists(HKLM64, ProductUninstallKey) then
+    Result := '检测到不同安装范围的 Lume，无法原位升级。原安装未更改。'
+  else if (Length(Target) <= 3) or not SafeStoragePath(AddBackslash(Target) + 'Data', Missing) or
+          not SafeStoragePath(AddBackslash(Target) + 'Wallpapers', Missing) then
+    Result := '无法安全访问安装目录下的 Data 或 Wallpapers。请检查目录权限，并确保路径不是链接。'
+  else if not RegKeyExists(HKLM32, ProductUninstallKey) then
+  begin
+    if Updating then
+      Result := '未找到要更新的 OrbitDesk 安装。'
+    else if (CompareText(Target, DefaultLumeDir('')) <> 0) or not CanUseFreshDir(Target) then
+      Result := '新安装仅允许使用默认位置的空目录或只含 Data、Wallpapers 的目录。';
+  end
+  else if not RegQueryStringValue(HKLM32, ProductUninstallKey, 'Inno Setup: App Path', Previous) or
+          (CompareText(RemoveBackslashUnlessRoot(Previous), Target) <> 0) or
+          not RegQueryStringValue(HKLM32, ProductUninstallKey, 'Publisher', Publisher) then
+    Result := '安装位置与原安装记录不一致，已停止以避免产生第二套程序。'
+  else if Publisher <> '{#RemakeName}' then
+  begin
+    { 只有已登记的正式版可以交接。自动更新不能代替用户确认。 }
+    if Updating or (Publisher <> 'Lume') or
+       not RegQueryStringValue(HKLM32, ProductUninstallKey, 'DisplayVersion', Version) or
+       (Version <> '1.2.0') or not GetVersionNumbersString(AddBackslash(Target) + 'LumeShell.exe', ShellVersion) or
+       (ShellVersion <> '1.2.0.0') or not FileExists(AddBackslash(Target) + 'unins000.dat') then
+      Result := '仅支持手动替换已安装的 Lume 1.2.0。未更改原安装。'
+    else if not ConfirmReplacement(Target) then
+      Result := '没有确认替换 Lume，原安装未更改。';
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  Target: String;
-  Upgrading, Missing: Boolean;
 begin
-  { /DIR and response files can bypass the directory page. Check before shutdown. }
-  Target := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
-  Upgrading := IsInstalledLume(Target);
-  if not SafeStoragePath(AddBackslash(Target) + 'Data', Missing) or
-     not SafeStoragePath(AddBackslash(Target) + 'Wallpapers', Missing) then
-    Result := '无法安全访问安装目录下的 Data 或 Wallpapers。请检查目录权限，并确保路径不是链接。'
-  else if not CanUseInstallDir(Target) then
-    Result := '请选择空文件夹、已有 OrbitDesk 的安装目录，或仅保留 Data、Wallpapers 数据目录的原安装位置。'
-  else if (ExpandConstant('{param:LUMEUPDATE|0}') = '1') and not Upgrading then
-    Result := '未找到要更新的 OrbitDesk 安装，请重新打开 OrbitDesk 后重试。'
-  else
-    Result := PrepareLumeInstallation;
+  Result := CheckDestination(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+  if Result = '' then Result := PrepareLumeInstallation;
+end;
+
+procedure RetireLumeShortcut(const Path: String);
+var
+  Shell, Link: Variant;
+  Target, Arguments: String;
+begin
+  if not FileExists(Path) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(Path);
+    Target := Link.TargetPath;
+    Arguments := Link.Arguments;
+  except
+    Log('无法读取快捷方式，已保留：' + Path + ' ' + GetExceptionMessage);
+    Exit;
+  end;
+  if (Arguments <> '') or (CompareText(Target, ExpandConstant('{app}\LumeShell.exe')) <> 0) then Exit;
+  if not DeleteFile(Path) then
+    SuppressibleMsgBox('无法移除旧快捷方式，请手动删除：' + Path, mbInformation, MB_OK, IDOK);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep <> ssPostInstall) or not CanLaunchRemake then Exit;
+  RetireLumeShortcut(ExpandConstant('{autodesktop}\Lume.lnk'));
+  RetireLumeShortcut(ExpandConstant('{userdesktop}\Lume.lnk'));
+  RetireLumeShortcut(ExpandConstant('{autoprograms}\Lume\Lume.lnk'));
 end;
 
 procedure RemoveOwnedLogonTask(const ProductName, Executable: String);
@@ -360,4 +409,5 @@ begin
   RemoveInstalledNotificationIdentity;
   Executable := ExpandConstant('{app}\LumeShell.exe');
   RemoveOwnedStartup('OrbitDesk', Executable);
+  RemoveOwnedStartup('Lume', Executable);
 end;

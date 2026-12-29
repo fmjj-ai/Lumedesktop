@@ -29,8 +29,7 @@ struct UpgradeStartupResult {
     std::string error;
 };
 
-// Testable migration from the preview's Lumedesktop key to the original Lume
-// startup identity. Registry replacements compare the previously read bytes.
+// 将本安装的 Lume 和预览版启动项接续到 OrbitDesk，写入前核对原始值。
 UpgradeStartupResult UpgradeStartup(UpgradeStartupPort&, const std::wstring& executable,
     std::optional<bool> savedAutostart = {}, const std::wstring& previousPreviewExecutable = {}) noexcept;
 
