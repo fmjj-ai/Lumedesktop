@@ -1,4 +1,5 @@
 /build-artifacts/
+/native-rebuild/build/
 /native-rebuild/ui/assets/fonts/
 *.pfx
 *.p12

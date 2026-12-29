@@ -47,22 +47,13 @@ struct IslandNotification {
     std::function<bool()> audioPlaying{};
     // Shared voice owner selects captions from the actual audio device position.
     std::function<std::wstring()> voiceCaption{};
-    // Invoked once when this capsule starts, including after waiting in the queue.
-    std::function<void()> shown{};
     // Callers with their own retry policy may decline queueing behind another notice.
     bool requireImmediate = false;
 };
 enum class IslandSize { Small, Standard, Large };
 enum class IslandShape { Standard, Capsule };
 enum class IslandCountdownStyle { Standard, Violet };
-// Active to-do reminders and the full notification history have separate views.
-enum class IslandPage { Music, Reminder, Clipboard, Files, History };
-struct IslandHistoryEntry {
-    std::wstring source, title, body, time;
-    bool update = false;
-    std::uint64_t id = 0;
-    std::string icon{};
-};
+enum class IslandPage { Music, Reminder, Clipboard, Files };
 struct IslandTodo {
     std::string id;
     std::wstring title, time;
@@ -75,7 +66,6 @@ struct IslandTodoSource {
     std::function<std::vector<IslandTodo>(calendar::Date)> forDay;
     std::function<bool(calendar::Date)> hasTodos;
     std::function<void(const IslandTodo&)> toggle;
-    std::function<void()> openCalendar;
     std::function<void(const std::string&)> openTask;
     // Shared todo editor (same form as the calendar); an empty id creates one on the day.
     std::function<void(const std::string&, calendar::Date)> edit;
@@ -184,10 +174,6 @@ public:
     IslandWindow(HINSTANCE, Act, std::function<bool()> notificationAllowed = {}, EditWidget = {}, Seek = {});
     ~IslandWindow();
     void SetToolsData(std::shared_ptr<IslandToolsData>);
-    // The session shares a single newest-first snapshot with all displays.
-    void SetHistorySource(std::shared_ptr<const std::vector<IslandHistoryEntry>>,
-                          std::function<bool(std::uint64_t)> openEntry = {},
-                          std::function<void(std::uint64_t)> deleteEntry = {});
     // Reconcile shared tool preferences/data after a management-page command.
     void RefreshTools();
     bool Start(const widget::Preferences&, const IslandDisplay& = {});
@@ -204,8 +190,7 @@ public:
     // Shows a todo reminder in the island for a few seconds; false when the
     // island cannot show it now (stopped, stepping aside for a fullscreen app,
     // or in the desktop layer where windows may cover it).
-    bool ShowNotice(const std::string& taskId, const std::wstring& title, const std::wstring& time,
-                    std::function<void()> shown = {});
+    bool ShowNotice(const std::string& taskId, const std::wstring& title, const std::wstring& time);
     // Briefly appears above ordinary applications, without activation or a
     // permanent layering change. Returns false while notifications are blocked.
     bool ShowNotification(const IslandNotification&);

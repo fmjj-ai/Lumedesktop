@@ -23,7 +23,7 @@ public:
 
     bool Initialize(HINSTANCE instance, const std::string& preferencesPath,
         std::function<void()> changed, std::function<void()> openSettings, bool english,
-        std::function<void()> openUpdates = {}, std::function<void()> openFeatures = {},
+        std::function<void()> openUpdates = {},
         platform::windows::IslandTodoSource todos = {});
     void Shutdown();
     bool Enabled() const;
@@ -72,7 +72,7 @@ private:
     void Stop();
     HINSTANCE instance_ = nullptr;
     std::string preferencesPath_;
-    std::function<void()> changed_, openSettings_, openUpdates_, openFeatures_;
+    std::function<void()> changed_, openSettings_, openUpdates_;
     std::function<void()> requestWeather_, openWeatherSettings_;
     platform::windows::IslandTodoSource todos_;
     std::unique_ptr<dynamic_island::Weather> weather_;

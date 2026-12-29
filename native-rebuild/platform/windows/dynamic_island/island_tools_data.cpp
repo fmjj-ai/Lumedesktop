@@ -299,7 +299,7 @@ std::wstring IslandClipLabel(const IslandClip& clip,bool english){
 struct IslandToolsData::Storage {
     std::filesystem::path file;
     std::mutex mutex;std::condition_variable wake,idle;
-    struct Snapshot {std::deque<std::shared_ptr<const IslandClip>> history;std::vector<std::wstring> files;};
+    struct Snapshot {std::deque<std::shared_ptr<const IslandClip>> history;std::vector<std::wstring> files;bool manualOrder=false;};
     Snapshot pending;bool dirty=false,busy=false,stop=false;
     std::thread worker;
     std::shared_ptr<ImageFiles> images;
@@ -337,8 +337,8 @@ struct IslandToolsData::Storage {
         }
     }
     void Save(const Snapshot& snapshot){
-        using json=nlohmann::json;json value={{"schema",1},{"history",json::array()},{"files",json::array()}};
-        for(const auto& clip:snapshot.history){json row={{"id",clip->id},{"firstCopy",clip->firstCopy},{"lastUse",clip->lastUse},{"uses",clip->uses},{"kind",static_cast<int>(clip->kind)},{"text",text::Utf8(clip->text)},
+        using json=nlohmann::json;json value={{"schema",1},{"manualOrder",snapshot.manualOrder},{"history",json::array()},{"files",json::array()}};
+        for(const auto& clip:snapshot.history){json row={{"id",clip->id},{"locked",clip->locked},{"firstCopy",clip->firstCopy},{"lastUse",clip->lastUse},{"uses",clip->uses},{"kind",static_cast<int>(clip->kind)},{"text",text::Utf8(clip->text)},
             {"effect",clip->effect},{"imageType",static_cast<int>(clip->imageType)},{"files",json::array()},{"image",json::binary(clip->image)}};
             if(Stored(*clip)&&clip->thumbnail){
                 // The image itself is in its own file; keep what a restart needs to list it.
@@ -375,6 +375,7 @@ struct IslandToolsData::Storage {
                 if(tools.history.size()>=IslandClipboardMaxLimit)break;
                 IslandClip clip;const int kind=row.at("kind").get<int>();if(kind<0||kind>2)continue;clip.kind=static_cast<IslandClip::Kind>(kind);
                 if(const auto id=row.find("id");id!=row.end()&&id->is_number_unsigned())clip.id=id->get<std::uint64_t>();
+                clip.locked=row.value("locked",false);
                 clip.firstCopy=row.value("firstCopy",std::uint64_t{});
                 clip.lastUse=row.value("lastUse",std::uint64_t{});
                 clip.uses=row.value("uses",std::uint64_t{});
@@ -390,6 +391,7 @@ struct IslandToolsData::Storage {
             }
             for(const auto& path:value["files"]){if(tools.files.size()>=32)break;const auto wide=text::Wide(path.get<std::string>());
                 if(!wide.empty()&&wide.size()<=32760&&GetFileAttributesW(wide.c_str())!=INVALID_FILE_ATTRIBUTES&&std::find(tools.files.begin(),tools.files.end(),wide)==tools.files.end())tools.files.push_back(wide);}
+            tools.manualOrder_=value.value("manualOrder",false);
         }catch(...){tools.history.clear();tools.files.clear();}
     }
 };
@@ -421,6 +423,7 @@ IslandToolsData::IslandToolsData(std::filesystem::path file){
         entry=std::move(clip);
         migrated=true;
     }
+    std::stable_partition(history.begin(),history.end(),[](const auto& clip){return clip->locked;});
     if(migrated)Changed();
 }
 IslandToolsData::~IslandToolsData()=default;
@@ -428,20 +431,30 @@ std::uint64_t IslandToolsData::AllocateClipId(){
     for(;;){const auto id=nextClipId_++;if(id&&!FindClip(id))return id;}
 }
 bool IslandToolsData::TrimHistory(){
-    std::size_t bytes=0,count=0;
-    for(auto it=history.begin();it!=history.end();++it){
-        bytes+=Weight(**it);
-        if(bytes>HistoryBudget||count++>=clipboardLimit){history.erase(it,history.end());return true;}
+    const auto locked=LockedCount();
+    std::size_t bytes=0;
+    for(std::size_t i=0;i<history.size();++i){
+        bytes+=Weight(*history[i]);
+        if(i>=locked&&(i>=clipboardLimit||bytes>HistoryBudget)){
+            history.erase(history.begin()+static_cast<std::ptrdiff_t>(i),history.end());
+            return true;
+        }
     }
     return false;
 }
 void IslandToolsData::ApplyPreferences(bool clipboard,bool stash,std::size_t limit,Policy next){
     clipboardEnabled=clipboard;stashEnabled=stash;clipboardLimit=std::clamp(limit,std::size_t(1),IslandClipboardMaxLimit);
     const bool reorder = next.order != policy.order;
+    // 启动时载入偏好不是主动切换排序方式，不覆盖磁盘上的手动顺序。
+    const bool resetManual=reorder&&preferencesApplied_&&manualOrder_;
+    if(resetManual)manualOrder_=false;
+    preferencesApplied_=true;
     policy=next;
-    Expire();
-    if(reorder)SortHistory();
-    if(TrimHistory() || (reorder && !history.empty()))Changed();
+    clipboardFull_=false;
+    const bool expired=RemoveExpired();
+    const bool sort=reorder&&!manualOrder_&&LockedCount()<history.size();
+    if(sort)SortHistory();
+    if(TrimHistory()||expired||sort||resetManual)Changed();
 }
 bool IslandToolsData::Accepts(const IslandClip& clip) const {
     if(!clipboardEnabled)return false;
@@ -450,71 +463,124 @@ bool IslandToolsData::Accepts(const IslandClip& clip) const {
     return IsLink(clip.text) ? policy.links : policy.text;
 }
 void IslandToolsData::SortHistory() {
-    std::stable_sort(history.begin(),history.end(),[order=policy.order](const auto& a,const auto& b){
+    const auto first=history.begin()+static_cast<std::ptrdiff_t>(LockedCount());
+    std::stable_sort(first,history.end(),[order=policy.order](const auto& a,const auto& b){
         if(order==Policy::Order::MostUsed && a->uses!=b->uses)return a->uses>b->uses;
         if(order==Policy::Order::FirstCopy)return a->firstCopy>b->firstCopy;
         return a->lastUse>b->lastUse;
     });
 }
 bool IslandToolsData::MarkUsed(std::uint64_t id) {
-    const auto it=std::find_if(history.begin(),history.end(),[id](const auto& clip){return clip->id==id;});
-    if(it==history.end())return false;
+    const auto index=ClipIndex(id);
+    if(index==history.size())return false;
+    const auto it=history.begin()+static_cast<std::ptrdiff_t>(index);
     // The persistence worker may still be writing the previous immutable entry.
     auto next=std::make_shared<IslandClip>(**it);
     next->lastUse=ClipboardTime();
     ++next->uses;
     *it=next;
-    if(policy.order!=Policy::Order::FirstCopy){
-        std::rotate(history.begin(),it,it+1);
+    if(!next->locked&&!manualOrder_&&policy.order!=Policy::Order::FirstCopy){
+        const auto first=history.begin()+static_cast<std::ptrdiff_t>(LockedCount());
+        std::rotate(first,it,it+1);
         if(policy.order==Policy::Order::MostUsed)SortHistory();
     }
     Changed();
     return true;
 }
 bool IslandToolsData::Expire() {
+    if(!RemoveExpired())return false;
+    Changed();return true;
+}
+bool IslandToolsData::RemoveExpired() {
     if(!policy.days || history.empty())return false;
     const auto now=ClipboardTime();
     const auto lifetime=static_cast<std::uint64_t>(policy.days)*86400000;
-    const auto expired=std::remove_if(history.begin(),history.end(),[=](const auto& clip){
+    const auto first=history.begin()+static_cast<std::ptrdiff_t>(LockedCount());
+    const auto expired=std::remove_if(first,history.end(),[=](const auto& clip){
         return clip->lastUse && now>=clip->lastUse && now-clip->lastUse>=lifetime;
     });
     if(expired==history.end())return false;
-    history.erase(expired,history.end());Changed();return true;
+    history.erase(expired,history.end());return true;
 }
-void IslandToolsData::ClearHistory(){
-    if(history.empty())return;
-    history.clear();Changed();
+std::size_t IslandToolsData::LockedCount() const {
+    return static_cast<std::size_t>(std::find_if_not(history.begin(),history.end(),[](const auto& clip){return clip->locked;})-history.begin());
+}
+std::size_t IslandToolsData::ClipIndex(std::uint64_t id) const {
+    return static_cast<std::size_t>(std::find_if(history.begin(),history.end(),[id](const auto& clip){return clip->id==id;})-history.begin());
 }
 std::shared_ptr<const IslandClip> IslandToolsData::FindClip(std::uint64_t id) const {
-    if(!id)return {};
-    const auto it=std::find_if(history.begin(),history.end(),[id](const auto& clip){return clip->id==id;});
-    return it==history.end()?nullptr:*it;
+    const auto index=ClipIndex(id);
+    return index==history.size()?nullptr:history[index];
 }
 bool IslandToolsData::RemoveClip(std::uint64_t id){
-    const auto it=std::find_if(history.begin(),history.end(),[id](const auto& clip){return id&&clip->id==id;});
-    if(it==history.end())return false;
-    history.erase(it);Changed();return true;
+    const auto index=ClipIndex(id);
+    if(index==history.size()||history[index]->locked)return false;
+    history.erase(history.begin()+static_cast<std::ptrdiff_t>(index));Changed();return true;
+}
+bool IslandToolsData::ClearUnlocked(){
+    const auto first=LockedCount();
+    if(first==history.size())return false;
+    history.erase(history.begin()+static_cast<std::ptrdiff_t>(first),history.end());
+    manualOrder_=false;
+    Changed();return true;
+}
+bool IslandToolsData::ToggleClipLock(std::uint64_t id){
+    const auto index=ClipIndex(id);
+    if(index==history.size())return false;
+    const auto locked=LockedCount();
+    auto entry=std::make_shared<IslandClip>(*history[index]);
+    // 锁定项追加到置顶组末尾；解锁后回到普通组，按当前规则排列。
+    const auto target=entry->locked?locked-1:locked;
+    entry->locked=!entry->locked;
+    history.erase(history.begin()+static_cast<std::ptrdiff_t>(index));
+    history.insert(history.begin()+static_cast<std::ptrdiff_t>(target),entry);
+    if(!entry->locked&&!manualOrder_)SortHistory();
+    clipboardFull_=false;
+    TrimHistory();Changed();return true;
+}
+bool IslandToolsData::CanMoveClip(std::size_t from,std::size_t to) const {
+    return from<history.size()&&to<history.size()&&from!=to&&history[from]->locked==history[to]->locked;
+}
+bool IslandToolsData::MoveClip(std::size_t from,std::size_t to){
+    if(!CanMoveClip(from,to))return false;
+    if(!history[from]->locked)manualOrder_=true;
+    const auto first=history.begin()+static_cast<std::ptrdiff_t>(std::min(from,to));
+    const auto last=history.begin()+static_cast<std::ptrdiff_t>(std::max(from,to)+1);
+    std::rotate(first,from<to?first+1:last-1,last);Changed();return true;
 }
 bool IslandToolsData::Remember(IslandClip clip, bool freshSequence){
     if(!Accepts(clip))return false;
     SealImage(clip);
-    if(!freshSequence && !history.empty() && history.front()->Same(clip))return false;
+    const auto locked=LockedCount();
+    const auto first=history.begin()+static_cast<std::ptrdiff_t>(locked);
     const auto previous=std::find_if(history.begin(),history.end(),[&](const auto& item){return item->Same(clip);});
-    if(previous!=history.end())return MarkUsed((*previous)->id);
+    if(previous!=history.end()){
+        if(!freshSequence&&((*previous)->locked||manualOrder_||previous==first))return false;
+        return MarkUsed((*previous)->id);
+    }
+    std::size_t lockedBytes=0;
+    for(auto it=history.begin();it!=first;++it)lockedBytes+=Weight(**it);
+    // 条数或字节预算不足时，不动已锁定记录和现有历史。
+    if(locked>=clipboardLimit||Weight(clip)>HistoryBudget-lockedBytes){
+        if(!clipboardFull_){clipboardFull_=true;if(onChanged)onChanged();}
+        return false;
+    }
+    clipboardFull_=false;
     clip.id=AllocateClipId();
+    clip.locked=false;
     clip.firstCopy=clip.lastUse=ClipboardTime();
     clip.uses=1;
     auto entry=std::make_shared<IslandClip>(std::move(clip));
-    history.push_front(entry);
+    history.insert(first,entry);
     TrimHistory();
-    if(policy.order==Policy::Order::MostUsed)SortHistory();
-    const bool admitImage=entry->kind==IslandClip::Kind::Image&&!entry->image.empty()&&FindClip(entry->id)!=nullptr;
+    if(!manualOrder_&&policy.order==Policy::Order::MostUsed)SortHistory();
+    const bool admitImage=entry->kind==IslandClip::Kind::Image&&!entry->image.empty();
     Changed(admitImage?entry.get():nullptr);
     return true;
 }
 void IslandToolsData::Changed(){Changed(nullptr);}
 void IslandToolsData::Changed(IslandClip* image){
-    if(storage_)storage_->Queue({history,files},image);
+    if(storage_)storage_->Queue({history,files,manualOrder_},image);
     if(onChanged)onChanged();
 }
 void IslandToolsData::Flush(){if(storage_)storage_->Flush();}

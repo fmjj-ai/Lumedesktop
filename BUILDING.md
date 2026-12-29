@@ -1,4 +1,4 @@
-# 在 Windows 上构建 Lume 1.2.0
+# 在 Windows 上构建 OrbitDesk Native 1.2.0
 
 ## 环境
 
@@ -33,10 +33,10 @@
 
 `Prepare-Runtime.ps1` 校验并准备 `mpv.exe`、`d3dcompiler_43.dll` 和 6 个时钟字体。`Prepare-Taskbar.ps1` 校验并准备含 x64、ARM64、运行库、框架及许可的 38 项任务栏依赖。对应的 TranslucentTB 源码版本和修改见 [SOURCE.md](native-rebuild/vendor/taskbar-runtime/2026.1/SOURCE.md)。外部文件的使用条款见 [THIRD-PARTY.md](THIRD-PARTY.md)。
 
-其余文件从本仓库编译或按清单复制。安装包输出到 `build-artifacts\native-rebuild\package-remake\<时间戳>\LumeSetup-1.2.0.exe`。打包脚本解包校验文件数量、每项 SHA-256、版本、安装目录规则和播放器启动。查看同目录的 `verification.json`、`build.log`、`compile.log` 和 `extract.log`。这些本地文件可能包含你的目录名，请勿原样公开。
+其余文件从本仓库编译或按清单复制。安装包输出到 `build-artifacts\native-rebuild\package-remake\<时间戳>\OrbitDeskSetup-1.2.0.exe`。打包脚本解包校验文件数量、每项 SHA-256、版本、安装目录规则和播放器启动。查看同目录的 `verification.json`、`build.log`、`compile.log` 和 `extract.log`。这些本地文件可能包含你的目录名，请勿原样公开。
 
 ## 与签名发行版的区别
 
-`SOURCE-REVISION.txt` 标记客户端基线和正式安装包摘要。公开版保留客户端实现及安装器逻辑，调整了路径、字符集、依赖获取方式和来源说明中的本机路径。默认本地打包不签名，包含 97 个应用文件；正式版的 110 个文件另含 10 个通知身份文件和 3 个外部图标。自编译版不自动注册已签名的 Windows 通知身份，依赖它的通知功能可能受限。
+`SOURCE-REVISION.txt` 标记客户端基线和正式安装包摘要。公开版保留客户端实现及安装器逻辑，调整了路径、字符集、依赖获取方式和来源说明中的本机路径。默认本地打包不签名，包含客户端、运行依赖、许可和源码地址。正式版另含通知身份文件和外部图标。自编译版不自动注册已签名的 Windows 通知身份，依赖它的通知功能可能受限。
 
-签名、通知身份清单、编译路径和时间戳会影响二进制内容。正式安装包的哈希只用于核对输入，不应拿它检查自编译安装器。打包不会启动安装或修改已有安装。自行运行安装器会使用与正式版相同的应用标识，建议在独立测试系统中验证安装和升级。
+签名、通知身份清单、编译路径和时间戳会影响二进制内容。正式安装包的哈希只用于核对输入，不应拿它检查自编译安装器。打包不会启动安装或修改已有安装。安装器使用独立的应用标识和 OrbitDeskNative 目录。请先退出其他版本。

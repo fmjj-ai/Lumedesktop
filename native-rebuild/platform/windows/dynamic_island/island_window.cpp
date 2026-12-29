@@ -69,9 +69,7 @@ constexpr float HoverGrowWidth = 12, HoverGrowHeight = 3;
 constexpr float ExpandedWidth = 372, ExpandedHeight = dynamic_island::ExpandedShapeHeight;
 constexpr float PageWidth = 404, PageHeight = 208;  // Reminder page.
 constexpr float ReminderHeight = 228, ToolWidth = 360, ToolHeight = 184;
-constexpr float HistoryWidth = 460, HistoryHeight = 286;
-constexpr float HistoryTop = 62, HistoryBottom = 20, HistoryRowHeight = 64, HistoryRowStep = 70;
-constexpr int HistoryTabHit = 153, HistoryBackHit = 154, HistoryRowHit = 170;
+constexpr float ScaleFitWidth = 460, ScaleFitHeight = 286;
 constexpr UINT CopyFeedbackDurationMs=1100;
 constexpr float NoticeWidth = 340, NoticeHeight = 62;
 constexpr UINT NoticeMilliseconds = 9000;
@@ -85,7 +83,10 @@ constexpr float CompactCanvasWidth = 320, CompactCanvasHeight = 56;
 constexpr std::uint32_t Green = 0x30d158;
 constexpr float TopMargin = 4;
 constexpr unsigned IslandMarkResource = 6209;
-constexpr int ClipboardItemFirst=10000,ClipboardDeleteFirst=12000;
+constexpr int ClipboardItemFirst=10000,ClipboardDeleteFirst=12000,ClipboardLockFirst=13000,
+    ClipboardUpFirst=14000,ClipboardDownFirst=15000,DisabledToolHit=205;
+constexpr std::size_t ClipboardRows=5;
+bool ClipboardAction(int hit,int base){return hit>=base&&hit<base+static_cast<int>(IslandClipboardMaxLimit);}
 // Auto-hide: how long without activity before tucking, and what stays visible.
 constexpr ULONGLONG IdleDelay = 3000, LeaveDelay = 1200;
 constexpr float TuckedSliver = 6;
@@ -376,24 +377,11 @@ struct IslandWindow::Impl {
         std::function<float()> audioLevel{};
         std::function<bool()> audioPlaying{};
         std::function<std::wstring()> voiceCaption{};
-        std::function<void()> shown{};
         bool update = false;
     };
     std::optional<Notice> notice;
     bool notificationDetail = false;
     float notificationScroll = 0, notificationContentHeight = 0;
-    std::shared_ptr<const std::vector<IslandHistoryEntry>> history;
-    std::function<bool(std::uint64_t)> openHistoryEntry;
-    std::function<void(std::uint64_t)> deleteHistoryEntry;
-    float historyScroll = 0;
-    std::uint64_t historyDetail = 0;
-    float historyDetailScroll = 0, historyDetailHeight = 0;
-    struct HistoryAction {
-        WidgetRect bounds;
-        std::uint64_t id;
-        bool remove;
-    };
-    std::vector<HistoryAction> historyActions;
     std::vector<Notice> reminders;  // Newest first, at most MaxReminders.
     std::deque<Notice> queued;      // Notices waiting for the current one to finish.
     NotificationIconCache notificationIcons;
@@ -405,7 +393,19 @@ struct IslandWindow::Impl {
     struct WorkspaceHit { WidgetRect rect; int action; std::optional<IslandTodo> todo; };
     struct WorkspaceWidgetHit { WidgetRect rect; dynamic_island::ExpandedWidget widget; };
     std::vector<WorkspaceHit> workspaceHits;
-    std::vector<WorkspaceHit> toolHits;
+    struct ToolHit { WidgetRect rect; int action; std::uint64_t clipId=0; };
+    std::vector<ToolHit> toolHits;
+    std::uint64_t pressedClipId=0;
+    std::uint64_t ClipForHit(int action) const {
+        const auto hit=std::find_if(toolHits.begin(),toolHits.end(),[action](const auto& item){return item.action==action;});
+        return hit==toolHits.end()?0:hit->clipId;
+    }
+    void FollowClip(std::uint64_t id){
+        const auto index=tools->ClipIndex(id), size=tools->history.size();
+        if(index==size)return;
+        if(index<clipboardOffset)clipboardOffset=index;
+        else if(index>=clipboardOffset+ClipboardRows)clipboardOffset=index-ClipboardRows+1;
+    }
     std::vector<WorkspaceWidgetHit> workspaceWidgets;
     // Calendar module: the shown month and selected day reset to today on
     // every expansion. Transitions are short time-based curves repainted by
@@ -457,8 +457,8 @@ struct IslandWindow::Impl {
         const float unit=96.f/static_cast<float>(dpi);
         const float availableWidth=(area.right-area.left)*unit-16.f;
         const float availableHeight=(area.bottom-area.top)*unit-display.topOffsetDip;
-        return std::max(.25f,std::min({scale,availableWidth/HistoryWidth,
-            availableHeight/(HistoryHeight+TopMargin),8.f*unit}));
+        return std::max(.25f,std::min({scale,availableWidth/ScaleFitWidth,
+            availableHeight/(ScaleFitHeight+TopMargin),8.f*unit}));
     }
     float ScaleFactor() const {
         if(!sampleRendering)return LiveScale(expanded);
@@ -580,7 +580,6 @@ struct IslandWindow::Impl {
         else if (notificationDetail && notice) { width.target = PageWidth; height.target = PageHeight; }
         else if (notice && !expanded) { width.target = NoticeWidth; height.target = NoticeHeight; }
         else if (expanded && page == IslandPage::Reminder) { width.target = PageWidth; height.target = ReminderHeight; }
-        else if (expanded && page == IslandPage::History) { width.target = ToolPanelWidth(HistoryWidth); height.target = HistoryHeight; }
         else if (expanded && ToolPage()) { width.target = ToolPanelWidth(); height.target = ToolHeight; }
         else if (expanded) {
             const auto size=WorkspaceSize();
@@ -996,7 +995,7 @@ struct IslandWindow::Impl {
 
     float Expansion() const {
         const float full=notificationDetail?PageHeight:ToolPage()?ToolHeight:
-            page==IslandPage::History?HistoryHeight:page==IslandPage::Reminder?ReminderHeight:
+            page==IslandPage::Reminder?ReminderHeight:
             Workspace()&&page==IslandPage::Music?WorkspaceSize().height:ExpandedHeight;
         const float compact = CompactHeight * LayoutScale(false);
         return std::clamp((height.x - compact) / (full * LayoutScale(true) - compact), 0.f, 1.f);
@@ -1255,7 +1254,7 @@ struct IslandWindow::Impl {
     OrganizerLayout ToolLayout(const organizer::Collection& collection,float w,float h,bool usePreview) const {
         OrganizerLayout layout;layout.viewport={14,35,w-28,h-65};
         const bool clipboard=collection.layout==organizer::Layout::List;
-        const auto shown=clipboard?5:FileColumns(w),offset=clipboard?clipboardOffset:fileOffset;
+        const auto shown=clipboard?ClipboardRows:FileColumns(w),offset=clipboard?clipboardOffset:fileOffset;
         const auto& order=toolInteraction.Preview();
         const float cell=(w-36)/static_cast<float>(shown);
         for(std::size_t slot=0;slot<shown&&offset+slot<collection.items.size();++slot){
@@ -1286,6 +1285,7 @@ struct IslandWindow::Impl {
         if(!ToolPage()||pressed<first||pressed>=first+static_cast<int>(clipboard?tools->history.size():tools->files.size()))return false;
         const auto found=std::find_if(toolHits.begin(),toolHits.end(),[&](const auto& hit){return hit.action==pressed;});
         if(found==toolHits.end())return false;
+        if(clipboard&&tools->ClipIndex(pressedClipId)!=static_cast<std::size_t>(pressed-first))return false;
         toolDragOrigin=ToolIds(clipboard);toolPrimary=toolDragOrigin[static_cast<std::size_t>(pressed-first)];
         toolInteraction.Clear();
         if(!toolInteraction.BeginDrag(toolDragOrigin,toolPrimary))return false;
@@ -1328,12 +1328,20 @@ struct IslandWindow::Impl {
             const auto next=layout.cells.back().index+1;
             if(next<collection.items.size())before=collection.items[next].id;
         }
+        if(clipboard){
+            const auto index=static_cast<std::size_t>(std::find(toolDragOrigin.begin(),toolDragOrigin.end(),toolPrimary)-toolDragOrigin.begin());
+            const auto locked=tools->LockedCount();
+            const auto first=index<locked?0:locked, end=index<locked?locked:toolDragOrigin.size();
+            const auto candidate=before?static_cast<std::size_t>(std::find(toolDragOrigin.begin(),toolDragOrigin.end(),*before)-toolDragOrigin.begin()):toolDragOrigin.size();
+            const auto boundary=std::clamp(candidate,first,end);
+            before=boundary<toolDragOrigin.size()?std::optional{toolDragOrigin[boundary]}:std::nullopt;
+        }
         toolInteraction.MoveBefore(before);
     }
     int ToolScrollDirection() const {
         if(!toolInteraction.Dragging()||!toolPointer||page!=toolDragPage)return 0;
         const bool clipboard=page==IslandPage::Clipboard;
-        const auto count=clipboard?tools->history.size():tools->files.size(),shown=clipboard?5:FileColumns(width.x);
+        const auto count=clipboard?tools->history.size():tools->files.size(),shown=clipboard?ClipboardRows:FileColumns(width.x);
         const auto offset=clipboard?clipboardOffset:fileOffset;
         const auto p=*toolPointer;
         if(clipboard){
@@ -1351,15 +1359,17 @@ struct IslandWindow::Impl {
         const bool clipboard=toolDragPage==IslandPage::Clipboard;
         const auto ids=ToolIds(clipboard),order=toolInteraction.Preview();
         const bool changed=commit&&ids==toolDragOrigin&&ids!=order&&order.size()==ids.size();
-        if(changed){
-            if(clipboard){const auto original=tools->history;
-                for(std::size_t i=0;i<order.size();++i)tools->history[i]=original[static_cast<std::size_t>(std::find(ids.begin(),ids.end(),order[i])-ids.begin())];
-            }else{const auto original=tools->files;
-                for(std::size_t i=0;i<order.size();++i)tools->files[i]=original[static_cast<std::size_t>(std::find(ids.begin(),ids.end(),order[i])-ids.begin())];
-            }
+        if(changed&&clipboard){
+            const auto from=static_cast<std::size_t>(std::find(ids.begin(),ids.end(),toolPrimary)-ids.begin());
+            const auto to=static_cast<std::size_t>(std::find(order.begin(),order.end(),toolPrimary)-order.begin());
+            const auto id=tools->history[from]->id;
+            if(tools->MoveClip(from,to)){FollowClip(id);NotifyTools(false);}
+        }else if(changed){
+            const auto original=tools->files;
+            for(std::size_t i=0;i<order.size();++i)tools->files[i]=original[static_cast<std::size_t>(std::find(ids.begin(),ids.end(),order[i])-ids.begin())];
+            NotifyTools();
         }
         CancelToolDrag();
-        if(changed)NotifyTools();
         Activity();if(hwnd)Place();
     }
     void DragStagedOutside() {
@@ -1394,7 +1404,7 @@ struct IslandWindow::Impl {
         if(alpha<=.01f)return;
         auto& c=*canvas;
         const bool clipboard=page==IslandPage::Clipboard;
-        clipboardOffset=std::min(clipboardOffset,tools->history.size()>5?tools->history.size()-5:0);
+        clipboardOffset=std::min(clipboardOffset,tools->history.size()>ClipboardRows?tools->history.size()-ClipboardRows:0);
         const auto columns=FileColumns(w);
         fileOffset=std::min(fileOffset,tools->files.size()>columns?tools->files.size()-columns:0);
         if(toolInteraction.Dragging()&&(page!=toolDragPage||ToolIds(clipboard)!=toolDragOrigin))CancelToolDrag();
@@ -1408,11 +1418,11 @@ struct IslandWindow::Impl {
             if(toolMotion.Active()||toolInteraction.Dragging())SetTimer(hwnd,ToolReorderTimer,16,nullptr);
             else KillTimer(hwnd,ToolReorderTimer);
         }
-        const auto addHit=[&](WidgetRect r,int action){
+        const auto addHit=[&](WidgetRect r,int action,std::uint64_t id=0){
             const float right=std::min(w-14,r.x+r.width),bottom=std::min(h-30,r.y+r.height);
             r.x=std::max(14.f,r.x);r.y=std::max(32.f,r.y);r.width=right-r.x;r.height=bottom-r.y;
             // Floating cells draw last and must also win overlapping hits.
-            if(r.width>0&&r.height>0)toolHits.insert(toolHits.begin(),{r,action,{}});
+            if(r.width>0&&r.height>0)toolHits.insert(toolHits.begin(),{r,action,id});
         };
         c.PushClip({14,32,w-28,h-62});
         for(const auto& slot:motion.slots){
@@ -1430,7 +1440,8 @@ struct IslandWindow::Impl {
             c.Rounded({w-11,top+static_cast<float>(offset)/(total-shown)*(track-thumb),2,thumb},1,0xffffff,.26f*alpha);
         };
         if(clipboard){
-            constexpr std::size_t rows=5;
+            constexpr auto rows=ClipboardRows;
+            const auto lockedCount=tools->LockedCount();
             constexpr float top=35,rowHeight=24;
             if(tools->history.empty())empty(view.english?L"No clipboard history":L"还没有剪贴板记录",
                 view.english?L"Text, images and files appear here":L"复制的文字、图片和文件会显示在这里");
@@ -1443,6 +1454,7 @@ struct IslandWindow::Impl {
                 if(held)c.Rounded(r,5,0x1c1c1e,.96f*alpha);
                 else if(hoverHit==action)c.Rounded(r,5,0xffffff,.055f*alpha);
                 const auto& entry=*tools->history[index];
+                if(!held&&index==lockedCount&&lockedCount>0)c.Line(x+3,y-1,x+r.width-3,y-1,0xffffff,.24f*alpha,1);
                 const bool copied=copiedHit==action;
                 if(copied){c.Line(x+7,y+11,x+10,y+14,Green,alpha,1.4f);c.Line(x+10,y+14,x+16,y+6,Green,alpha,1.4f);}
                 else if(entry.kind==IslandClip::Kind::Image&&entry.thumbnail){
@@ -1456,18 +1468,43 @@ struct IslandWindow::Impl {
                 }
                 auto label=copied?(view.english?L"Copied":L"已拷贝"):IslandClipLabel(entry,view.english);
                 for(auto& character:label)if(character==L'\r'||character==L'\n'||character==L'\t')character=L' ';
-                c.Text(FitWeightedText(c,label,r.width-65,11.5f,WidgetTextWeight::Normal),{x+27,y,r.width-65,22},11.5f,
+                c.Text(FitWeightedText(c,label,r.width-118,11.5f,WidgetTextWeight::Normal),{x+27,y,r.width-118,22},11.5f,
                     copied?Green:0xffffff,(copied?1.f:.88f)*alpha,WidgetTextWeight::Normal);
-                addHit(r,action);
+                addHit(r,action,entry.id);
                 if(!held){
-                    const WidgetRect remove{x+r.width-24,y+1,22,20};
-                    DrawToolDelete(remove,ClipboardDeleteFirst+static_cast<int>(index),alpha);
-                    addHit(remove,ClipboardDeleteFirst+static_cast<int>(index));
+                    const auto button=[&](float right,int base,bool enabled){
+                        const WidgetRect bounds{x+r.width-right,y+1,22,20};
+                        const int hit=base+static_cast<int>(index);
+                        const float opacity=(enabled?(hoverHit==hit?1.f:.70f):.24f)*alpha;
+                        const float cx=bounds.x+11,cy=bounds.y+10;
+                        if(hoverHit==hit&&enabled)c.Rounded(bounds,4,0xffffff,.13f*alpha);
+                        if(base==ClipboardLockFirst){
+                            const auto color=entry.locked?0xf3ce86:0xffffff;
+                            const float dx=entry.locked?0.f:5.f;
+                            c.Line(cx-3+dx,cy-2,cx-3+dx,cy-5,color,opacity,1.3f);
+                            c.Line(cx-3+dx,cy-5,cx+3+dx,cy-5,color,opacity,1.3f);
+                            c.Line(cx+3+dx,cy-5,cx+3+dx,cy-2,color,opacity,1.3f);
+                            c.Rounded({cx-5,cy-2,10,8},2,color,opacity);
+                        }else if(base==ClipboardDeleteFirst)DrawToolDelete(bounds,hit,enabled?alpha:alpha*.35f);
+                        else{
+                            const float dir=base==ClipboardUpFirst?-1.f:1.f;
+                            c.Line(cx-4,cy-2*dir,cx,cy+2*dir,0xffffff,opacity,1.4f);
+                            c.Line(cx,cy+2*dir,cx+4,cy-2*dir,0xffffff,opacity,1.4f);
+                        }
+                        addHit(bounds,enabled?hit:DisabledToolHit,entry.id);
+                    };
+                    button(90,ClipboardLockFirst,true);
+                    button(68,ClipboardUpFirst,index>0&&tools->CanMoveClip(index,index-1));
+                    button(46,ClipboardDownFirst,tools->CanMoveClip(index,index+1));
+                    button(24,ClipboardDeleteFirst,!entry.locked);
                 }
             }
             c.PopClip();
             scrollBar(tools->history.size(),rows,clipboardOffset,top,rows*rowHeight-3);
-            c.Text(view.english?L"Clipboard history":L"剪贴板历史",{18,h-22,w-90,16},9,0xffffff,.36f*alpha);
+            const bool full=tools->ClipboardFull()||lockedCount>=tools->clipboardLimit;
+            const auto status=full?(view.english?L"History full · unlock items":L"容量不足 · 请解锁记录"):
+                (view.english?L"Clipboard history":L"剪贴板历史");
+            c.Text(status,{18,h-22,w-90,16},9,0xffffff,(full?.75f:.36f)*alpha);
         }else{
             c.PushClip({14,32,w-28,h-62});
             for(const auto& motionCell:motion.cells){
@@ -1511,8 +1548,9 @@ struct IslandWindow::Impl {
                 toolHits.push_back({{14,h-26,84,24},204,{}});
             }
         }
-        const int clear=clipboard?202:203;
-        c.Text(view.english?L"Clear":L"清除",{w-61,h-23,39,18},10,0xffffff,(hoverHit==clear?.9f:.48f)*alpha,WidgetTextWeight::Normal,WidgetTextAlign::Right);
+        const bool canClear=!clipboard||tools->LockedCount()<tools->history.size();
+        const int clear=canClear?(clipboard?202:203):DisabledToolHit;
+        c.Text(view.english?L"Clear":L"清除",{w-61,h-23,39,18},10,0xffffff,(canClear?(hoverHit==clear?.9f:.48f):.25f)*alpha,WidgetTextWeight::Normal,WidgetTextAlign::Right);
         toolHits.push_back({{w-66,h-27,50,24},clear,{}});
         for(auto& hit:toolHits)hit.rect.x+=viewSlide;
     }
@@ -2301,11 +2339,10 @@ struct IslandWindow::Impl {
         notificationDetail = true;
         notificationScroll = notificationContentHeight = 0;
         // Preserve the capsule's existing delivery timer and hover grace period.
-        // Opening the reminder does not create another delivery or history entry.
+        // 展开详情不会再次投递同一条通知。
         Expand(true);
     }
-    bool ShowNotice(const std::string& id, const std::wstring& title, const std::wstring& time,
-                    std::function<void()> shown) {
+    bool ShowNotice(const std::string& id, const std::wstring& title, const std::wstring& time) {
         // In the desktop layer windows may cover the island, so the reminder
         // would count as delivered unseen; the normal popup takes it instead.
         if (!hwnd || suppressed || window_layer::Suppressed(hwnd)) return false;
@@ -2321,11 +2358,9 @@ struct IslandWindow::Impl {
         // Several reminders due together are shown one after another.
         if (waiting) {
             queued.push_back(next);
-            queued.back().shown = std::move(shown);
             return true;
         }
         notice = next;
-        notice->shown = std::move(shown);
         if (expanded) Expand(false);
         ArmNotice();
         return true;
@@ -2394,10 +2429,6 @@ struct IslandWindow::Impl {
         Animate();
         if(notice&&notice->transient)diag::Log("island-notifications","capsule-start type="+
             (notice->coalesceKey.empty()?std::string("reminder"):notice->coalesceKey)+" durationMs="+std::to_string(duration));
-        if (notice) {
-            auto shown = std::exchange(notice->shown, {});
-            if (shown) shown();
-        }
     }
     void PresentNotice(bool present) {
         if (!notice || !notice->transient || notice->presentationActive == present) return;
@@ -2425,7 +2456,6 @@ struct IslandWindow::Impl {
         next.audioLevel = value.audioLevel;
         next.audioPlaying = value.audioPlaying;
         next.voiceCaption = value.voiceCaption;
-        next.shown = value.shown;
         next.update = value.icon == "update";
         if (value.immediate && (!notice || notice->id != next.id)) {
             // Timed voice reminders show at their scheduled instant. Preserve
@@ -2510,7 +2540,6 @@ struct IslandWindow::Impl {
         pages.push_back(IslandPage::Music);
         if(tools->clipboardEnabled)pages.push_back(IslandPage::Clipboard);
         if(tools->stashEnabled)pages.push_back(IslandPage::Files);
-        if (history) pages.push_back(IslandPage::History);
         if (!reminders.empty()) pages.push_back(IslandPage::Reminder);
         return pages;
     }
@@ -2525,165 +2554,6 @@ struct IslandWindow::Impl {
             canvas->Rounded({x, h - 9, dot, 5}, 2.5f, 0xffffff, alpha * (current ? .85f : .3f));
             x += dot + 5;
         }
-    }
-    float HistoryScrollLimit() const {
-        if (!history || history->empty()) return 0;
-        const float contentHeight = static_cast<float>(history->size() - 1) * HistoryRowStep + HistoryRowHeight;
-        return std::max(0.f, contentHeight - (HistoryHeight - HistoryTop - HistoryBottom));
-    }
-    const IslandHistoryEntry* HistoryEntry(std::uint64_t id) const {
-        if (!history || !id) return nullptr;
-        const auto found = std::find_if(history->begin(), history->end(),
-            [id](const auto& row) { return row.id == id; });
-        return found == history->end() ? nullptr : &*found;
-    }
-    void SetHistoryDetail(std::uint64_t id) {
-        historyDetail = id;
-        historyDetailScroll = historyDetailHeight = 0;
-        historyActions.clear();
-        pressed = hoverHit = -1;
-    }
-    float HistoryDetailLimit() const {
-        return std::max(0.f, historyDetailHeight - (HistoryHeight - HistoryTop - HistoryBottom));
-    }
-    void DrawHistoryIcon(const IslandHistoryEntry& entry, float x, float y, float alpha) {
-        auto& c = *canvas;
-        if (const auto iconBitmap = notificationIcons.Load(entry.icon);
-            iconBitmap && c.ImageBitmap(iconBitmap, {x, y, 26, 26}, alpha)) return;
-
-        constexpr std::uint32_t ink = 0xffffff;
-        const auto line = [&](float x1, float y1, float x2, float y2) {
-            c.Line(x + x1, y + y1, x + x2, y + y2, ink, .92f * alpha, 1.4f);
-        };
-        const auto key = std::string_view(entry.icon);
-        const bool update = entry.update || key == "update";
-        const auto background = update ? 0x5472ed : key == "todo" ? 0x2f8c6a :
-            key == "pomodoro" ? 0xc04d53 : key == "countdown" ? 0x8264a5 : 0x6e778d;
-        c.Rounded({x, y, 26, 26}, 7, background, .75f * alpha);
-        if (update) {
-            line(13, 18, 13, 7); line(9, 11, 13, 7); line(13, 7, 17, 11);
-        } else if (key == "todo") {
-            line(7, 13, 11, 17); line(11, 17, 19, 9);
-        } else if (key == "pomodoro") {
-            c.AnnularSector(x + 13, y + 13, 5.5f, 7, 0, 360, ink, .92f * alpha);
-            line(13, 10, 13, 13); line(13, 13, 16, 13);
-        } else if (key == "countdown") {
-            c.Rounded({x + 7, y + 8, 12, 11}, 2, ink, .23f * alpha);
-            line(8, 11, 18, 11); line(10, 7, 10, 10); line(16, 7, 16, 10);
-            line(11, 15, 15, 15);
-        } else {
-            c.Rounded({x + 9, y + 7, 8, 10}, 4, ink, .92f * alpha);
-            line(8, 16, 18, 16); line(12, 19, 14, 19);
-        }
-    }
-    void HistoryDetailView(const IslandHistoryEntry& entry, float w, float h, float alpha) {
-        auto& c = *canvas;
-        const WidgetRect back{16, 34, 24, 24};
-        c.Rounded(back, 6, 0xffffff, (hoverHit == HistoryBackHit ? .16f : .07f) * alpha);
-        c.Line(31, 41, 26, 46, 0xffffff, .86f * alpha, 1.4f);
-        c.Line(26, 46, 31, 51, 0xffffff, .86f * alpha, 1.4f);
-        DrawHistoryIcon(entry, 46, 33, alpha);
-        const float timeWidth = std::min(132.f, w * .38f);
-        const float sourceWidth = std::max(1.f, w - 100 - timeWidth);
-        c.Text(FitWeightedText(c, entry.source, sourceWidth, 14, WidgetTextWeight::Semibold),
-               {78, 34, sourceWidth, 24}, 14, 0xffffff, .94f * alpha, WidgetTextWeight::Semibold);
-        c.Text(FitWeightedText(c, entry.time, timeWidth, 10.5f, WidgetTextWeight::Normal),
-               {w - 20 - timeWidth, 34, timeWidth, 24}, 10.5f, 0xffffff, .55f * alpha,
-               WidgetTextWeight::Normal, WidgetTextAlign::Right);
-        const WidgetRect viewport{20, HistoryTop, w - 40, std::max(0.f, h - HistoryTop - HistoryBottom)};
-        if (!c.PushClip(viewport)) return;
-        const float textWidth = viewport.width - 8;
-        const float titleHeight = c.MeasureWrappedText(entry.title, textWidth, 16, WidgetTextWeight::Semibold);
-        const float bodyHeight = entry.body.empty() ? 0.f : c.MeasureWrappedText(entry.body, textWidth, 13);
-        historyDetailHeight = titleHeight + (bodyHeight ? 8 + bodyHeight : 0.f);
-        const float limit = HistoryDetailLimit();
-        historyDetailScroll = std::clamp(historyDetailScroll, 0.f, limit);
-        const float top = HistoryTop - historyDetailScroll;
-        c.WrappedText(entry.title, {20, top, textWidth, titleHeight}, 16, 0xffffff, alpha,
-                      WidgetTextWeight::Semibold);
-        if (bodyHeight)
-            c.WrappedText(entry.body, {20, top + titleHeight + 8, textWidth, bodyHeight}, 13, 0xffffff, .82f * alpha);
-        c.PopClip();
-        DrawHistoryScroll(viewport, w, limit, historyDetailScroll, alpha);
-    }
-    void DrawHistoryScroll(const WidgetRect& viewport, float w, float limit, float scroll, float alpha) {
-        if (limit <= 0 || viewport.height <= 0) return;
-        const float thumb = std::max(12.f, viewport.height * viewport.height / (limit + viewport.height));
-        const float offset = (viewport.height - thumb) * scroll / limit;
-        canvas->Rounded({w - 16, viewport.y + offset, 2, thumb}, 1, 0xffffff, .3f * alpha);
-    }
-    void HistoryView(float w, float h, float alpha) {
-        historyActions.clear();
-        if (!history || alpha <= .01f || w < 120) return;
-        if (const auto* detail = HistoryEntry(historyDetail)) {
-            HistoryDetailView(*detail, w, h, alpha);
-            return;
-        }
-        auto& c = *canvas;
-        c.Text(view.english ? L"Reminder history" : L"提醒历史", {20, 34, w - 40, 24}, 15, 0xffffff,
-               alpha, WidgetTextWeight::Semibold);
-        if (history->empty()) {
-            c.Text(view.english ? L"No reminders yet" : L"暂无提醒记录", {20, h / 2, w - 40, 22}, 13,
-                   0xffffff, .5f * alpha, WidgetTextWeight::Normal, WidgetTextAlign::Center);
-            return;
-        }
-        const WidgetRect viewport{14, HistoryTop, w - 28, std::max(0.f, h - HistoryTop - HistoryBottom)};
-        if (!c.PushClip(viewport)) return;
-        const float limit = HistoryScrollLimit();
-        historyScroll = std::clamp(historyScroll, 0.f, limit);
-        const auto addAction = [&](WidgetRect bounds, std::uint64_t id, bool remove) {
-            const float bottom = std::min(bounds.y + bounds.height, viewport.y + viewport.height);
-            bounds.y = std::max(bounds.y, viewport.y);
-            if (bottom <= bounds.y) return;
-            bounds.height = bottom - bounds.y;
-            bounds.x += viewSlide;
-            historyActions.push_back({bounds, id, remove});
-        };
-        const auto start = static_cast<std::size_t>(historyScroll / HistoryRowStep);
-        for (std::size_t i = start; i < history->size(); ++i) {
-            const float y = HistoryTop + static_cast<float>(i) * HistoryRowStep - historyScroll;
-            if (y >= viewport.y + viewport.height) break;
-            if (y + HistoryRowHeight <= viewport.y) continue;
-            const auto& entry = (*history)[i];
-            const WidgetRect row{14, y, viewport.width - (limit > 0 ? 8.f : 0.f), HistoryRowHeight};
-            const bool removable = entry.id && deleteHistoryEntry;
-            const float actionWidth = removable ? 34.f : 0.f;
-            const auto hit = HistoryRowHit + static_cast<int>(historyActions.size());
-            if (entry.id) {
-                auto open = row;
-                open.width -= actionWidth;
-                addAction(open, entry.id, false);
-            }
-            const bool hot = entry.id && hoverHit == hit;
-            c.Rounded(row, 9, entry.update ? 0x5472ed : 0xffffff,
-                      (entry.update ? (hot ? .33f : .19f) : (hot ? .14f : .07f)) * alpha);
-            DrawHistoryIcon(entry, row.x + 12, y + 19, alpha);
-            const float right = row.x + row.width - 12 - actionWidth, left = row.x + 46;
-            const float timeWidth = std::min(132.f, std::max(1.f, right - left) * .5f);
-            const float sourceWidth = std::max(1.f, right - left - timeWidth - 6);
-            const float textWidth = std::max(1.f, right - left - (entry.update ? 19.f : 0.f));
-            c.Text(FitWeightedText(c, entry.source, sourceWidth, 10.5f, WidgetTextWeight::Normal),
-                   {left, y + 5, sourceWidth, 14}, 10.5f, 0xffffff, .55f * alpha);
-            c.Text(FitWeightedText(c, entry.time, timeWidth, 10.5f, WidgetTextWeight::Normal),
-                   {right - timeWidth, y + 5, timeWidth, 14}, 10.5f, 0xffffff, .55f * alpha,
-                   WidgetTextWeight::Normal, WidgetTextAlign::Right);
-            c.Text(FitWeightedText(c, entry.title, textWidth, 13, WidgetTextWeight::Semibold),
-                   {left, y + 19, textWidth, 19}, 13, 0xffffff, .96f * alpha, WidgetTextWeight::Semibold);
-            c.Text(FitWeightedText(c, entry.body, textWidth, 11, WidgetTextWeight::Normal),
-                   {left, y + 40, textWidth, 16}, 11, 0xffffff, .62f * alpha);
-            if (entry.update) {
-                c.Line(right - 6, y + 28, right - 2, y + 32, 0xffffff, .75f * alpha, 1.5f);
-                c.Line(right - 2, y + 32, right - 6, y + 36, 0xffffff, .75f * alpha, 1.5f);
-            }
-            if (removable) {
-                const WidgetRect remove{row.x + row.width - 31, y + 19, 28, 26};
-                const auto removeHit = HistoryRowHit + static_cast<int>(historyActions.size());
-                DrawToolDelete(remove, removeHit, alpha);
-                addAction(remove, entry.id, true);
-            }
-        }
-        c.PopClip();
-        DrawHistoryScroll(viewport, w, limit, historyScroll, alpha);
     }
     // Reminders shown this session, with their live todo state: complete one
     // with its circle, open it in the calendar by clicking the row.
@@ -2744,9 +2614,7 @@ struct IslandWindow::Impl {
         }
         pageDirection = direction;
         page = next;
-        hoverHit = -1;
-        SetHistoryDetail(0);
-        if (next == IslandPage::History) historyScroll = 0;
+        pressed = hoverHit = -1;
         pageFade.Snap(0);
         pageFade.target = 1;
         Animate();
@@ -2763,21 +2631,12 @@ struct IslandWindow::Impl {
         POINT local{GET_X_LPARAM(position),GET_Y_LPARAM(position)};
         ScreenToClient(hwnd,&local);
         const float scale=96.f/static_cast<float>(CanvasDpi());
-        if (expanded && page == IslandPage::History && !horizontal && local.y * scale >= HistoryTop) {
-            auto& scroll = historyDetail ? historyDetailScroll : historyScroll;
-            const float limit = historyDetail ? HistoryDetailLimit() : HistoryScrollLimit();
-            scroll = std::clamp(scroll - static_cast<float>(delta) * 48.f / WHEEL_DELTA, 0.f, limit);
-            hoverHit = -1;
-            pressed = -1;
-            if (!animating) Place();
-            return;
-        }
         const bool overToolContents=Inside({14,35,width.x-28,height.x-65},local.x*scale,local.y*scale);
         if(expanded&&ToolPage()&&!horizontal&&(overToolContents||toolInteraction.Dragging())){
             const bool files=page==IslandPage::Files;
             auto& offset=files?fileOffset:clipboardOffset;
             const auto size=files?tools->files.size():tools->history.size();
-            const auto shown=files?FileColumns(width.target):5;
+            const auto shown=files?FileColumns(width.target):ClipboardRows;
             const auto limit=size>shown?size-shown:0;
             if(limit||toolInteraction.Dragging()){
                 if(delta<0)offset=std::min(limit,offset+1);
@@ -2867,10 +2726,8 @@ struct IslandWindow::Impl {
         }
         if(!display.compactCanvas&&expanded&&!notificationDetail){
             const float contentWidth=ToolPage()?ToolPanelWidth():
-                page==IslandPage::History?ToolPanelWidth(HistoryWidth):
                 page==IslandPage::Reminder?PageWidth:Workspace()?WorkspaceSize().width:ExpandedWidth;
             const float contentHeight=ToolPage()?ToolHeight:
-                page==IslandPage::History?HistoryHeight:
                 page==IslandPage::Reminder?ReminderHeight:Workspace()?WorkspaceSize().height:ExpandedHeight;
             canvasWidth=std::max(canvasWidth,std::min(CanvasWidth,std::ceil(contentWidth*1.18f)));
             canvasHeight=std::max(canvasHeight,std::min(CanvasHeight,std::ceil(contentHeight*1.18f)));
@@ -2957,7 +2814,6 @@ struct IslandWindow::Impl {
             }
             break;
         case IslandPage::Reminder: ReminderPage(w, h, content); break;
-        case IslandPage::History: HistoryView(w, h, content); break;
         case IslandPage::Clipboard: case IslandPage::Files: ToolsView(w,h,content); break;
         }
         canvas->Offset(0, 0);
@@ -3165,7 +3021,7 @@ struct IslandWindow::Impl {
         ClearNotifications();
         notificationDetail = false;
         notificationScroll = notificationContentHeight = 0;
-        SetHistoryDetail(0);
+        pressed = hoverHit = -1;
         expanded = false;
         // Join before destroying the HWND; late posted messages are ignored.
         performanceTarget = nullptr;
@@ -3227,7 +3083,7 @@ struct IslandWindow::Impl {
         if (!hwnd || expanded == next) return;
         if(next&&copyFeedback&&tools->clipboardEnabled){page=IslandPage::Clipboard;homeSelectedExplicitly=false;}
         copyFeedback=false;copiedHit=-1;KillTimer(hwnd,CopyFeedbackTimer);SyncNoticeLayer();
-        if(!next)SetHistoryDetail(0);
+        if (!next) pressed = hoverHit = -1;
         StopClockFlip();GetLocalTime(&compactData.time);clockFlip.Observe(compactData.time,GetTickCount64(),false);
         if (next && notice && notice->transient && !notificationDetail) ClearNotifications();
         const auto oldDpi=CanvasDpi();
@@ -3313,14 +3169,7 @@ struct IslandWindow::Impl {
             if(x>=12&&x<40)return 150;
             float next=40;
             if(tools->clipboardEnabled){if(x>=next&&x<next+28)return 151;next+=28;}
-            if(tools->stashEnabled){if(x>=next&&x<next+28)return 152;next+=28;}
-            if(history&&x>=next&&x<next+28)return HistoryTabHit;
-        }
-        if (page == IslandPage::History) {
-            if (historyDetail && Inside({16 + viewSlide, 34, 24, 24}, x, y)) return HistoryBackHit;
-            for (std::size_t i = 0; i < historyActions.size(); ++i)
-                if (Inside(historyActions[i].bounds, x, y)) return HistoryRowHit + static_cast<int>(i);
-            return 299;
+            if(tools->stashEnabled&&x>=next&&x<next+28)return 152;
         }
         if (page == IslandPage::Reminder) {
             if (y >= 54 && y < 78 && x >= width.x - 76) return 540;
@@ -3361,7 +3210,7 @@ struct IslandWindow::Impl {
         CancelMediaPress();
         CancelToolDrag();toolMotion.Reset();pressed=hoverHit=-1;
         compactData.files=tools->stashEnabled?static_cast<unsigned>(tools->files.size()):0;
-        clipboardOffset=std::min(clipboardOffset,tools->history.size()>5?tools->history.size()-5:0);
+        clipboardOffset=std::min(clipboardOffset,tools->history.size()>ClipboardRows?tools->history.size()-ClipboardRows:0);
         if((page==IslandPage::Clipboard&&!tools->clipboardEnabled)||(page==IslandPage::Files&&!tools->stashEnabled)){
             page=IslandPage::Music;homeSelectedExplicitly=false;pageFade.Snap(1);SyncPerformance();
         }
@@ -3490,16 +3339,19 @@ struct IslandWindow::Impl {
         KillTimer(hwnd,ClipboardRetryTimer);clipboardRetries=0;lastClipboardSequence=sequence;
         if(read==IslandClipboardRead::Excluded)return;
         const bool supported=read==IslandClipboardRead::Ready&&tools->Accepts(clip);
+        const bool wasFull=tools->ClipboardFull();
         if(supported&&tools->Remember(std::move(clip),sequence!=0)){
             tools->recordedSequence=sequence;
-            clipboardOffset=0;NotifyTools(false,sequence);
-            // A fresh copy is immediately actionable at the first row. Keep
-            // reorder animation for user drags, without overlapping new rows.
+            const auto first=tools->LockedCount();
+            clipboardOffset=first<ClipboardRows?0:first-ClipboardRows+1;
+            NotifyTools(false,sequence);
+            // 新记录出现在置顶组之后，无需等待重排动画。
             if(page==IslandPage::Clipboard)toolMotion.Reset();
         }
         copiedHit=-1;
         const bool previousSequence = quietClipboardSequence && sequence == quietClipboardSequence;
-        if(display.autoPopupEnabled&&!previousSequence&&!expanded&&supported&&!notice&&NotificationsAllowed())ShowCopyFeedback();
+        if(!wasFull&&tools->ClipboardFull())NotifyTools(false,sequence);
+        if(display.autoPopupEnabled&&!previousSequence&&!expanded&&supported&&!tools->ClipboardFull()&&!notice&&NotificationsAllowed())ShowCopyFeedback();
         if(visible&&expanded&&page==IslandPage::Clipboard&&!animating)Place();
     }
     void CopyEntry(const IslandClip& clip,int hit=-1){
@@ -3508,9 +3360,8 @@ struct IslandWindow::Impl {
         const auto copiedId=clip.id;
         if(copiedId && tools->MarkUsed(copiedId)) {
             NotifyTools(false,selfCopySequence);
-            const auto& records=tools->history;
-            const auto item=std::find_if(records.begin(),records.end(),[&](const auto& value){return value->id==copiedId;});
-            if(item!=records.end())hit=ClipboardItemFirst+static_cast<int>(item-records.begin());
+            FollowClip(copiedId);
+            hit=ClipboardItemFirst+static_cast<int>(tools->ClipIndex(copiedId));
         }
         ShowCopyFeedback(hit);
     }
@@ -3547,10 +3398,6 @@ struct IslandWindow::Impl {
         else if(command>=100&&command<100+tools->files.size())chosen.push_back(tools->files[command-100]);
         CopyFiles(chosen);
     }
-    bool IsHistoryRowHit(int hit) const {
-        return expanded && page == IslandPage::History && hit >= HistoryRowHit &&
-               static_cast<std::size_t>(hit - HistoryRowHit) < historyActions.size();
-    }
     void Click(int hit) {
         if(hit==VinylAreaHit)return;
         if(hit==299){
@@ -3560,53 +3407,23 @@ struct IslandWindow::Impl {
         if(hit==150){SetPage(IslandPage::Music);return;}
         if(hit==151){SetPage(IslandPage::Clipboard);return;}
         if(hit==152){SetPage(IslandPage::Files);return;}
-        if (hit == HistoryTabHit && history) {
-            if (page == IslandPage::History && historyDetail) {
-                SetHistoryDetail(0);
-                Place();
-            } else SetPage(IslandPage::History);
-            return;
-        }
-        if (hit == HistoryBackHit && page == IslandPage::History && historyDetail) {
-            SetHistoryDetail(0);
-            Place();
-            return;
-        }
-        if (IsHistoryRowHit(hit)) {
-            const auto index = static_cast<std::size_t>(hit - HistoryRowHit);
-            const auto action = historyActions[index];
-            if (!HistoryEntry(action.id)) return;
-            if (action.remove) {
-                const auto remove = deleteHistoryEntry;
-                if (remove) remove(action.id);
-            } else {
-                const auto open = openHistoryEntry;
-                const HWND owner = hwnd;
-                const bool navigated = open && open(action.id);
-                if (reinterpret_cast<Impl*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this) return;
-                if (navigated) Expand(false);
-                else if (expanded && page == IslandPage::History && HistoryEntry(action.id)) {
-                    SetHistoryDetail(action.id);
-                    Place();
-                }
-            }
-            return;
-        }
-        if(hit==202){tools->history.clear();clipboardOffset=0;copiedHit=-1;NotifyTools();Place();return;}
+        if(hit==DisabledToolHit)return;
+        if(hit==202){if(tools->ClearUnlocked()){clipboardOffset=0;copiedHit=-1;NotifyTools(false);Place();}return;}
         if(hit==203){tools->files.clear();fileOffset=0;compactData.files=0;stagedCount=0;SyncFileIcons();NotifyTools();Place();return;}
         if(hit==204){CopyFiles(tools->files,hit);return;}
         if(hit>=3200&&hit<3232){RemoveStaged(static_cast<std::size_t>(hit-3200));return;}
-        if(hit>=ClipboardDeleteFirst&&hit<ClipboardDeleteFirst+static_cast<int>(IslandClipboardMaxLimit)){
-            const auto index=static_cast<std::size_t>(hit-ClipboardDeleteFirst);
-            if(index<tools->history.size()){
-                tools->history.erase(tools->history.begin()+static_cast<std::ptrdiff_t>(index));
-                copiedHit=-1;NotifyTools();Activity();Place();
-            }
-            return;
-        }
-        if(hit>=ClipboardItemFirst&&hit<ClipboardItemFirst+static_cast<int>(IslandClipboardMaxLimit)){
-            const auto index=static_cast<std::size_t>(hit-ClipboardItemFirst);
-            if(index<tools->history.size())CopyEntry(*tools->history[index],hit);
+        if(ClipboardAction(hit,ClipboardItemFirst)||ClipboardAction(hit,ClipboardDeleteFirst)||
+            ClipboardAction(hit,ClipboardLockFirst)||ClipboardAction(hit,ClipboardUpFirst)||ClipboardAction(hit,ClipboardDownFirst)){
+            const auto id=ClipForHit(hit);
+            const auto index=tools->ClipIndex(id);
+            if(index==tools->history.size())return;
+            if(ClipboardAction(hit,ClipboardItemFirst)){CopyEntry(*tools->history[index],hit);return;}
+            bool changed=false;
+            if(ClipboardAction(hit,ClipboardLockFirst))changed=tools->ToggleClipLock(id);
+            else if(ClipboardAction(hit,ClipboardDeleteFirst))changed=tools->RemoveClip(id);
+            else if(ClipboardAction(hit,ClipboardUpFirst))changed=index>0&&tools->MoveClip(index,index-1);
+            else changed=tools->MoveClip(index,index+1);
+            if(changed){FollowClip(id);copiedHit=hoverHit=-1;NotifyTools(false);Activity();Place();}
             return;
         }
         if(hit>=3100&&hit<3100+32){
@@ -3909,6 +3726,7 @@ struct IslandWindow::Impl {
             break;
         case WM_LBUTTONDOWN:
             self->pressed = self->Hit(l);
+            self->pressedClipId=self->ToolPage()?self->ClipForHit(self->pressed):0;
             self->pressPoint={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
             if (self->pressed >= 0) SetCapture(hwnd);
             if(self->pressed==SeekHit){
@@ -3948,12 +3766,12 @@ struct IslandWindow::Impl {
             }
             self->Hover(true);
             const auto hit = self->Hit(l);
-            SetCursor(LoadCursorW(nullptr,((hit>=1&&hit<=SeekHit)||hit==150||hit==151||hit==152||hit==HistoryTabHit||hit==HistoryBackHit||
-                self->IsHistoryRowHit(hit)||
+            SetCursor(LoadCursorW(nullptr,((hit>=1&&hit<=SeekHit)||hit==150||hit==151||hit==152||
                 (hit==400&&self->notice&&(self->notice->update||self->notice->activate))||
                 hit==202||hit==203||hit==204||
                 (hit>=3100&&hit<3232)||(hit>=ClipboardItemFirst&&hit<ClipboardItemFirst+static_cast<int>(IslandClipboardMaxLimit))||
-                (hit>=ClipboardDeleteFirst&&hit<ClipboardDeleteFirst+static_cast<int>(IslandClipboardMaxLimit))||
+                ClipboardAction(hit,ClipboardDeleteFirst)||ClipboardAction(hit,ClipboardLockFirst)||
+                ClipboardAction(hit,ClipboardUpFirst)||ClipboardAction(hit,ClipboardDownFirst)||
                 (hit>=WorkspaceEditFirst&&hit<WorkspaceEditFirst+7))?IDC_HAND:IDC_ARROW));
             if (self->hoverHit != hit) {
                 self->hoverHit = hit;
@@ -3973,7 +3791,8 @@ struct IslandWindow::Impl {
                 return 0;
             }
             const auto hit = self->pressed;
-            const bool clicked = GetCapture() == hwnd && hit >= 0 && self->Hit(l) == hit;
+            const bool clicked = GetCapture() == hwnd && hit >= 0 && self->Hit(l) == hit &&
+                (!self->pressedClipId||self->ClipForHit(hit)==self->pressedClipId);
             self->pressed = -1;
             if (GetCapture() == hwnd) ReleaseCapture();
             if (clicked) self->Click(hit);
@@ -4130,24 +3949,6 @@ void IslandWindow::Expand(bool expanded) { impl_->Expand(expanded); }
 void IslandWindow::SetTodoSource(IslandTodoSource source) {
     impl_->todos=std::move(source);impl_->todoCacheValid=false;impl_->todoScroll=0;
 }
-void IslandWindow::SetHistorySource(std::shared_ptr<const std::vector<IslandHistoryEntry>> history,
-                                    std::function<bool(std::uint64_t)> openEntry,
-                                    std::function<void(std::uint64_t)> deleteEntry) {
-    const bool similar = impl_->history == history &&
-        static_cast<bool>(impl_->deleteHistoryEntry) == static_cast<bool>(deleteEntry);
-    impl_->openHistoryEntry = std::move(openEntry);
-    impl_->deleteHistoryEntry = std::move(deleteEntry);
-    if (similar) return;
-    impl_->history = std::move(history);
-    if (impl_->page == IslandPage::History) {
-        impl_->historyActions.clear();
-        impl_->pressed = -1;
-        impl_->hoverHit = -1;
-        if (impl_->historyDetail && !impl_->HistoryEntry(impl_->historyDetail)) impl_->SetHistoryDetail(0);
-        if (!impl_->history) { impl_->SetPage(IslandPage::Music); return; }
-    }
-    if (impl_->hwnd && impl_->visible && impl_->expanded && !impl_->animating) impl_->Place();
-}
 void IslandWindow::SetWeather(dynamic_island::Weather value) {
     const auto& previous=impl_->weather;
     if(previous.available!=value.available||previous.failed!=value.failed||
@@ -4165,9 +3966,8 @@ void IslandWindow::RefreshTodos() {
     if (impl_->hwnd && impl_->visible && !impl_->animating && impl_->expanded && (impl_->page == IslandPage::Reminder || impl_->Workspace())) impl_->Place();
 }
 IslandPage IslandWindow::Page() const { return impl_->page; }
-bool IslandWindow::ShowNotice(const std::string& id, const std::wstring& title, const std::wstring& time,
-                              std::function<void()> shown) {
-    return impl_->ShowNotice(id, title, time, std::move(shown));
+bool IslandWindow::ShowNotice(const std::string& id, const std::wstring& title, const std::wstring& time) {
+    return impl_->ShowNotice(id, title, time);
 }
 bool IslandWindow::ShowNotification(const IslandNotification& value) { return impl_->ShowNotification(value); }
 bool IslandWindow::RefreshNotification(const std::string& id, const std::wstring& title, const std::wstring& body) {

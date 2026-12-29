@@ -32,19 +32,6 @@ void Click(win::LaunchpadWindow& pad, float x, float y) {
 void Wheel(HWND window, UINT message, int delta) {
     SendMessageW(window, message, MAKEWPARAM(0, static_cast<WORD>(delta)), 0);
 }
-bool HasBothPages(const win::WidgetBitmap& image, const win::LaunchpadWindow::Layout& layout, unsigned dpi) {
-    const auto px = [dpi](float dip) { return static_cast<unsigned>(dip * dpi / 96); };
-    const auto right = std::min(image.width, px(layout.grid.x + layout.grid.width));
-    const auto bottom = std::min(image.height, px(layout.grid.y + layout.grid.height));
-    bool red = false, blue = false;
-    for (auto y = px(layout.grid.y); y < bottom && !(red && blue); y += 6)
-        for (auto x = px(layout.grid.x); x < right && !(red && blue); x += 6) {
-            const auto pixel = image.pixels[static_cast<std::size_t>(y) * image.width + x] & 0xffffff;
-            red |= pixel == 0xf52020;
-            blue |= pixel == 0x2040f5;
-        }
-    return red && blue;
-}
 void CheckReveal() {
     // An off-centre tile crosses both horizontal and vertical strip boundaries.
     // Follow its rendered pixels, including colours, through a forward/reverse
@@ -84,18 +71,10 @@ void Run() {
             layout.page.y + layout.page.height < layout.height - 70, "grid and paging leave room for the Dock");
         Check(layout.maximize.width == 0, "fullscreen has no panel restore control");
     }
-    unsigned opens = 0;
+    unsigned opens = 0, pageChanges = 0;
     std::vector<dock::Entry> entries;
     for (int i = 0; i < 100; ++i)
         entries.push_back({"C:\\LumeFixture\\app" + std::to_string(i) + ".exe", "App " + std::to_string(i)});
-    std::size_t pageSize = entries.size();
-    const auto color = [](std::uint32_t pixel) {
-        auto image = std::make_shared<win::WidgetBitmap>();
-        image->width = image->height = 8;
-        image->pixels.assign(64, pixel);
-        return image;
-    };
-    const auto red = color(0xfff52020), blue = color(0xff2040f5);
     win::LaunchpadPorts ports;
     ports.entries = [&] { return entries; };
     ports.filter = [](const auto& source, const auto& query) {
@@ -105,22 +84,8 @@ void Run() {
         }), result.end());
         return result;
     };
-    ports.icon = [&](const auto& path) {
-        const auto position = path.find("app") + 3;
-        return std::stoul(path.substr(position)) < pageSize ? red : blue;
-    };
     ports.open = [&](const auto&) { ++opens; };
-    // DockSession reads CoversScreen() from the visibility callback. It must
-    // not miss the release or see a transient release when closing reverses.
-    win::LaunchpadWindow* observed = nullptr;
-    bool dockCovered = false;
-    unsigned releases = 0;
-    ports.visibility = [&] {
-        if (!observed) return;
-        const bool covered = observed->CoversScreen();
-        if (dockCovered && !covered) ++releases;
-        dockCovered = covered;
-    };
+    ports.pageChanged = [&] { ++pageChanges; };
     win::MenuBarRuntime bar;
     win::MenuBarRuntime::Options barOptions;
     barOptions.instance = GetModuleHandleW(nullptr);
@@ -130,148 +95,81 @@ void Run() {
     barPreferences.enabled = true;
     barPreferences.allDisplays = true;
     barPreferences.hideFullscreen = false;
-    Check(bar.Initialize(barOptions, barPreferences), "start real menu bar without external fullscreen hiding");
-    HWND padHandle = nullptr;
-    std::vector<BYTE> fades;
-    bool overlap = true;
-    ports.returnOpacity = [&](BYTE alpha) {
-        fades.push_back(alpha);
-        const auto monitor = MonitorFromWindow(padHandle, MONITOR_DEFAULTTONEAREST);
-        overlap &= dockCovered && IsWindowVisible(padHandle) && win::OverlayBarOpacity(monitor) == alpha;
-        for (auto handle : bar.Handles()) {
-            const auto display = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
-            overlap &= IsWindowVisible(handle) != FALSE;
-            if (display == monitor) overlap &= SendMessageW(handle, WM_NCHITTEST, 0, 0) == HTTRANSPARENT;
-            else overlap &= win::OverlayBarOpacity(display) == 255;
-        }
-    };
-    const auto checkBar = [&](bool covered) {
-        for (const auto handle : bar.Handles()) {
-            const bool sameScreen = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST) ==
-                MonitorFromWindow(padHandle, MONITOR_DEFAULTTONEAREST);
-            Check((IsWindowVisible(handle) != FALSE) == (!covered || !sameScreen),
-                "launchpad coverage controls only its own monitor independent of foreground and user fullscreen preference");
-        }
+    Check(bar.Initialize(barOptions, barPreferences), "start the menu bar on every available display");
+    const auto checkBars = [&] {
+        const auto handles = bar.Handles();
+        Check(!handles.empty(), "the menu bar has at least one display");
+        for (const auto handle : handles)
+            Check(IsWindowVisible(handle) && win::OverlayBarOpacity(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST)) == 255,
+                "the classic launchpad does not hide or fade menu bars");
     };
     win::LaunchpadWindow pad(GetModuleHandleW(nullptr), ports);
-    observed = &pad;
-    Check(pad.SetMaximized(false) && pad.Show({}, true), "legacy panel preference opens fullscreen");
-    padHandle = pad.Handle();
+    Check(pad.SetMaximized(true) && pad.Show({}, false, dock::Edge::Bottom, true),
+        "a saved maximized preference still opens the classic panel");
+    pad.Settle(); Pump();
+    checkBars();
+    Check(bar.Apply(barPreferences), "the menu bar can rebuild while the classic panel is open");
+    checkBars();
     MONITORINFO monitor{sizeof(monitor)};
     RECT bounds{};
-    Check(GetMonitorInfoW(MonitorFromWindow(padHandle, MONITOR_DEFAULTTONEAREST), &monitor) &&
-        GetWindowRect(padHandle, &bounds) && EqualRect(&bounds, &monitor.rcMonitor) && dockCovered,
-        "opening starts with coverage and a monitor-sized input window before settling");
-    checkBar(true);
-    Check(bar.Apply(barPreferences), "menu bar can rebuild while launchpad owns its monitor");
-    checkBar(true);
-    pad.Settle(); Pump();
-    Check(GetWindowRect(pad.Handle(), &bounds) && EqualRect(&bounds, &monitor.rcMonitor) &&
-        pad.Maximized() && pad.CoversScreen(), "actual HWND fills its selected monitor");
-    Check(pad.Pages() > 1 && pad.Page() == 0, "large app inventory has multiple pages");
     const auto dpi = GetDpiForWindow(pad.Handle());
-    const auto layout = win::LaunchpadWindow::MaximizedLayoutFor(monitor.rcMonitor, dpi);
-    pageSize = pad.PageEntries().size();
-    pad.Paint();
-    BOOL animations = TRUE;
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
-    if (animations) {
-        // A small touchpad delta exposes part of the next page without
-        // changing the selected page. Reversing it restores the original.
-        Wheel(pad.SearchHandle(), WM_MOUSEHWHEEL, 30);
-        Pump(52);
-        Check(pad.Page() == 0 && HasBothPages(pad.ContentSnapshot(), layout, dpi),
-            "partial scroll moves both grids while retaining the selected page");
-        Wheel(pad.Handle(), WM_MOUSEHWHEEL, -30);
-        Pump(290);
-        Check(pad.Page() == 0 && !HasBothPages(pad.ContentSnapshot(), layout, dpi),
-            "reversing a partial scroll returns to the same page");
-    }
-    Wheel(pad.Handle(), WM_MOUSEWHEEL, -WHEEL_DELTA);
-    if (animations) {
-        Pump(55);
-        Check(HasBothPages(pad.ContentSnapshot(), layout, dpi), "a notch slides out the old page and brings in the new one");
-        Wheel(pad.SearchHandle(), WM_MOUSEWHEEL, WHEEL_DELTA);
-        Pump(270);
-        Check(pad.Page() == 0 && !HasBothPages(pad.ContentSnapshot(), layout, dpi), "rapid reverse settles on the original page");
-        Wheel(pad.Handle(), WM_MOUSEHWHEEL, WHEEL_DELTA);
-    }
-    Pump(290);
-    Check(pad.Page() == 1 && !HasBothPages(pad.ContentSnapshot(), layout, dpi), "fullscreen grid settles on the next page");
-    Check(pad.SetMaximized(false) && GetWindowRect(pad.Handle(), &bounds) &&
-        EqualRect(&bounds, &monitor.rcMonitor), "saved panel preference cannot shrink fullscreen");
+    const auto dip = [dpi](int value) { return MulDiv(value, dpi, 96); };
+    Check(GetMonitorInfoW(MonitorFromWindow(pad.Handle(), MONITOR_DEFAULTTONEAREST), &monitor) &&
+        GetWindowRect(pad.Handle(), &bounds) && !pad.Maximized() && !pad.CoversScreen(),
+        "the native window is not a fullscreen overlay");
+    const RECT work = monitor.rcWork;
+    Check(bounds.right - bounds.left == std::min(dip(900), static_cast<int>(work.right - work.left) - dip(40)) &&
+        bounds.bottom - bounds.top == std::min(dip(540), static_cast<int>(work.bottom - work.top) - 2 * dip(16)) &&
+        bounds.bottom == work.bottom - dip(16), "classic dimensions and bottom gap are DPI-aware");
+    Check(pad.Pages() > 1 && pad.Page() == 0, "large app inventory has multiple pages");
+    const auto layout = win::LaunchpadWindow::LayoutFor((bounds.right - bounds.left) * 96.f / dpi,
+        (bounds.bottom - bounds.top) * 96.f / dpi);
+    const unsigned initialPageChanges = pageChanges;
+    Click(pad, layout.next.x + layout.next.width / 2, layout.next.y + layout.next.height / 2);
+    Check(pad.Page() == 1 && pageChanges == initialPageChanges + 1, "the next arrow changes page and requests the new icons");
+    Click(pad, layout.previous.x + layout.previous.width / 2, layout.previous.y + layout.previous.height / 2);
+    Check(pad.Page() == 0 && pageChanges == initialPageChanges + 2, "the previous arrow returns to the first page");
+    Wheel(pad.SearchHandle(), WM_MOUSEHWHEEL, 30);
+    Check(pad.Page() == 0, "partial wheel ticks do not turn the classic page");
+    Wheel(pad.Handle(), WM_MOUSEHWHEEL, 90);
+    Check(pad.Page() == 1 && pageChanges == initialPageChanges + 3,
+        "wheel ticks accumulate to one page including over the search box");
     SetWindowTextW(pad.SearchHandle(), L"App 99"); Pump();
     Check(pad.Pages() == 1 && pad.PageEntries().size() == 1 && pad.PageEntries().front().name == "App 99",
-        "native search filters fullscreen entries");
-    SetWindowTextW(pad.SearchHandle(), L""); Pump();
+        "native search filters classic launchpad entries");
+    pad.Settle();
     const auto first = win::LaunchpadWindow::Cell(layout, 0);
-    Click(pad, first.x + first.width / 2, first.y + first.height / 2); Pump();
-    Check(opens == 1 && !pad.Visible(), "app click dispatches once and closes fullscreen");
-    Check(pad.Show({}, true), "reopen fullscreen"); pad.Settle(); Pump();
-    checkBar(true);
-    const auto beforeReverse = releases;
+    Click(pad, first.x + first.width / 2, first.y + first.height / 2);
+    Check(opens == 1 && !pad.Visible(), "app click dispatches once and closes the panel");
+    checkBars();
+
+    const auto reopen = [&] {
+        Check(pad.Show({}, false, dock::Edge::Bottom, true), "reopen the classic panel");
+        pad.Settle();
+        checkBars();
+    };
+    reopen();
     SendMessageW(pad.Handle(), WM_KEYDOWN, VK_ESCAPE, 0);
-    Check(!pad.Visible(), "Escape closes fullscreen");
-    Check(dockCovered == (animations != FALSE) && dockCovered == pad.CoversScreen(),
-        "animated close retains coverage; reduced motion releases it immediately");
-    checkBar(dockCovered);
-    Check(pad.Show({}, true), "reopen before background click");
-    Check(dockCovered && (!animations || releases == beforeReverse),
-        "reversing an animated close does not flash the Dock");
-    pad.Settle(); Pump();
-    checkBar(true);
-    const auto beforeClose = releases;
-    fades.clear();
-    Click(pad, 10, 10); Pump();
-    Check(!pad.Visible(), "background click closes fullscreen");
-    pad.Hide(); Pump(700);
-    Check(!pad.CoversScreen() && !IsWindowVisible(pad.Handle()) && !dockCovered && releases == beforeClose + 1,
-        "closing hides the launchpad and notifies the Dock of the release once");
-    checkBar(false);
-    Check(!animations || (overlap && fades.size() >= 2 && fades.front() < fades.back() &&
-        std::is_sorted(fades.begin(), fades.end()) && fades.back() < 255),
-        "both bars fade together during closing while input belongs to the launchpad");
-    Check(win::OverlayBarOpacity(MonitorFromWindow(padHandle, MONITOR_DEFAULTTONEAREST)) == 255,
-        "no partial transparency remains after the last frame");
-    for (const auto handle : bar.Handles()) {
-        MONITORINFO display{sizeof(display)};
-        Check(GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &display) != FALSE,
-            "read each available display for launchpad coverage");
-        const RECT anchor{display.rcWork.left + 32, display.rcWork.top + 32,
-            display.rcWork.left + 96, display.rcWork.top + 96};
-        Check(pad.Prepare(anchor, true), "preparing a hidden launchpad does not cover the menu bar");
-        checkBar(false);
-        for (int repeat = 0; repeat < 2; ++repeat) {
-            Check(pad.Show(anchor, true), "show fullscreen on each available display");
-            checkBar(true);
-            pad.Hide();
-            checkBar(pad.CoversScreen());
-            Check(pad.Show(anchor, true), "reverse closing without exposing the menu bar");
-            checkBar(true);
-            SendMessageW(pad.Handle(), WM_DISPLAYCHANGE, 32, 0);
-            Check(!pad.CoversScreen(), "display change closes fullscreen and releases coverage");
-            checkBar(false);
-        }
-    }
-    Check(pad.Show({}, true), "show before abrupt shutdown");
-    checkBar(true);
+    Check(!pad.Visible() && !pad.CoversScreen(), "Escape closes without taking over a display");
+    reopen();
+    SendMessageW(pad.Handle(), WM_DISPLAYCHANGE, 32, 0);
+    Check(!pad.Visible() && !IsWindowVisible(pad.Handle()), "a display change closes the panel");
+    checkBars();
     pad.Stop();
-    observed = nullptr;
-    checkBar(false);
+
     win::LaunchpadWindow collection(GetModuleHandleW(nullptr), ports, win::LaunchpadWindow::Presentation::CollectionPopup);
-    Check(collection.SetMaximized(true) && collection.Show({}, true), "Dock collection still opens");
+    Check(collection.SetMaximized(true) && collection.Show({}, false, dock::Edge::Bottom, true), "Dock collection still opens");
     collection.Settle(); Pump();
     Check(GetWindowRect(collection.Handle(), &bounds) && !collection.Maximized() && !collection.CoversScreen() &&
-        bounds.right - bounds.left < monitor.rcMonitor.right - monitor.rcMonitor.left, "Dock collection remains compact");
-    for (const auto handle : bar.Handles())
-        Check(IsWindowVisible(handle) != FALSE, "compact collection leaves every menu bar visible");
+        bounds.right - bounds.left <= dip(390), "Dock collection keeps its independent compact layout");
+    checkBars();
     collection.Stop();
     bar.Shutdown();
 }
 }
 int wmain(int argc, wchar_t** argv) {
     if (argc == 1) {
-        const auto name = L"LumeFullscreen-" + std::to_wstring(GetCurrentProcessId());
+        const auto name = L"LumeClassicLaunchpad-" + std::to_wstring(GetCurrentProcessId());
         const auto desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
         if (!desktop) return 2;
         STARTUPINFOW startup{sizeof(startup)}; startup.lpDesktop = const_cast<wchar_t*>(name.c_str());
@@ -291,6 +189,6 @@ int wmain(int argc, wchar_t** argv) {
     int result = 0;
     try { Run(); } catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; result = 1; }
     win::window_layer::contextReader = {}; CoUninitialize();
-    if (!result) std::cout << "PASS: fullscreen monitor bounds, search, pagination, app activation, Escape, background close and compact collections\n";
+    if (!result) std::cout << "PASS: classic panel bounds, search, arrow pagination, app activation, display changes and independent collections\n";
     return result;
 }

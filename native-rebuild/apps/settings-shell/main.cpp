@@ -114,8 +114,8 @@ using labels::LanguageCodes;
 using labels::LanguageNames;
 
 constexpr wchar_t WindowClassName[] = L"Lume.Remake.SettingsShell";
-constexpr wchar_t WindowTitle[] = L"Lume";
-constexpr wchar_t StartupName[] = L"Lume";
+constexpr wchar_t WindowTitle[] = L"OrbitDesk";
+constexpr wchar_t StartupName[] = L"OrbitDesk";
 constexpr UINT LoginSocketMessage = WM_APP + 0x341;
 constexpr UINT UpdateResultMessage = WM_APP + 0x342;
 constexpr UINT ApplicationSettingsMessage = WM_APP + 0x343;
@@ -1318,8 +1318,7 @@ private:
             [window = hwnd_] { PostMessageW(window, IslandChangedMessage, 0, 0); },
             [window = hwnd_] { PostMessageW(window, OpenPageMessage, 0, 0); }, textRenderingLanguage_ == "en",
             [window = hwnd_] { PostMessageW(window, OpenPageMessage, 1, 0); },
-            [window = hwnd_] { PostMessageW(window, OpenPageMessage, 3, 0); },
-            islandTodos_.Source([window = hwnd_] { PostMessageW(window, OpenPageMessage, 6, 0); }));
+            islandTodos_.Source());
         islandPage_.SetError(!restored);
         island_.WatchMusic(hwnd_, IslandMediaMessage);
         updates_.SetNoticeSchedule(island_.UpdateNoticesEnabled());
@@ -2138,7 +2137,7 @@ private:
     const wchar_t* AccountHeading() const {
         if (accountSignedIn_ && !accountDisplayName_.empty()) return accountDisplayName_.c_str();
         if (accountStatus_ == "restoring" && !restoringName_.empty()) return restoringName_.c_str();
-        return accountStatus_ == "restoring" || accountBusy_ ? L"Lume" : Tr(labels::SignedOut);
+        return accountStatus_ == "restoring" || accountBusy_ ? L"OrbitDesk" : Tr(labels::SignedOut);
     }
 
     void PaintAccount(const Palette& palette, float sidebar) {
@@ -3670,8 +3669,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         if (privateSettings.empty() ||
             !userStorage.Initialize(program, privateSettings.parent_path(), true, originalLocation)) {
             if (!trayOnly)
-                MessageBoxW(nullptr, L"无法打开用户数据或壁纸目录。请检查存储位置和访问权限，然后重新启动 Lume。",
-                    L"Lume", MB_OK | MB_ICONWARNING);
+                MessageBoxW(nullptr, L"无法打开用户数据或壁纸目录。请检查存储位置和访问权限，然后重新启动 OrbitDesk。",
+                    L"OrbitDesk", MB_OK | MB_ICONWARNING);
             CoUninitialize();
             CloseHandle(mutex);
             return 1;
@@ -3695,8 +3694,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
                 lume::platform::windows::ApplicationSettingsExecutablePath(), savedAutostart);
             startupUpgradeError = startupUpgrade.error;
             if (!startupUpgrade.ok && !trayOnly)
-                MessageBoxW(nullptr, L"开机启动接续未完成，原启动项已保留。退出后重新打开 Lume 可重试。",
-                    L"Lume", MB_OK | MB_ICONWARNING);
+                MessageBoxW(nullptr, L"开机启动接续未完成，原启动项已保留。退出后重新打开 OrbitDesk 可重试。",
+                    L"OrbitDesk", MB_OK | MB_ICONWARNING);
         }
         if (trayOnly && lume::platform::windows::RunEntryDisabledByUser(StartupName)) {
             CoUninitialize();
@@ -3714,12 +3713,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         }
         const bool defaultsReady = lume::remake::ApplyDesktopDefaults120(currentSettings, upgradeProfile);
         if (!trayOnly && !upgradeProfile.settingsError.empty())
-            MessageBoxW(nullptr, L"部分旧版设置未能读取，原文件已保留。退出后重新打开 Lume 可重试。",
-                L"Lume", MB_OK | MB_ICONWARNING);
+            MessageBoxW(nullptr, L"部分旧版设置未能读取，原文件已保留。退出后重新打开 OrbitDesk 可重试。",
+                L"OrbitDesk", MB_OK | MB_ICONWARNING);
         else if (!defaultsReady && !trayOnly)
-            MessageBoxW(nullptr, L"部分桌面设置未能更新，原设置已保留。退出后重新打开 Lume 可重试。",
-                L"Lume", MB_OK | MB_ICONWARNING);
-        SetCurrentProcessExplicitAppUserModelID(L"Lumedesktop.Settings");
+            MessageBoxW(nullptr, L"部分桌面设置未能更新，原设置已保留。退出后重新打开 OrbitDesk 可重试。",
+                L"OrbitDesk", MB_OK | MB_ICONWARNING);
+        SetCurrentProcessExplicitAppUserModelID(L"OrbitDesk.Native.Settings");
         {
             SettingsShell shell(instance, existingProfile);
             result = shell.Run(showCommand, trayOnly);

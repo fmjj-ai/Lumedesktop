@@ -1210,29 +1210,43 @@ int main(int argc, char** argv) {
           std::abs((layout.add.y + layout.add.height / 2) - (layout.search.y + layout.search.height / 2)) < .01f &&
           layout.add.width == layout.add.height, "the long search field and separate add button are centered together");
     const auto expanded = LaunchpadWindow::MaximizedLayoutFor({0, 0, 2560, 1440}, 120);
-    Check(std::abs((expanded.search.x + expanded.add.x + expanded.add.width) / 2 - expanded.width / 2) < .01f &&
+    Check(std::abs(expanded.search.x + expanded.search.width / 2 - expanded.width / 2) < .01f &&
           expanded.add.x > expanded.search.x + expanded.search.width &&
           (LaunchpadWindow::MaximizeAvailable ? expanded.maximize.x > expanded.search.x + expanded.search.width
                                               : expanded.maximize.width == 0 && expanded.maximize.height == 0) &&
           LaunchpadWindow::Hit(expanded, 21, 0, 2, expanded.add.x + 17, expanded.add.y + 17).kind ==
-              LaunchpadWindow::HitKind::Add, "the header controls are centered and the add menu remains reachable");
+              LaunchpadWindow::HitKind::Add, "the expanded search is centered and the add menu remains reachable");
     const auto first = LaunchpadWindow::Cell(layout, 0), last = LaunchpadWindow::Cell(layout, 20);
     Check(first.y >= layout.grid.y && last.y + last.height <= layout.grid.y + layout.grid.height + .01f, "3 rows fit the grid");
     Check(LaunchpadWindow::Hit(layout, 21, 0, 2, layout.add.x + 4, layout.add.y + 20).kind == LaunchpadWindow::HitKind::Add, "add hit");
     Check(LaunchpadWindow::Hit(layout, 21, 0, 2, layout.previous.x + 4, layout.previous.y + 4).kind == LaunchpadWindow::HitKind::None,
           "previous disabled on the first page");
-    const auto nextDot = LaunchpadWindow::PagerDot(layout, 0, 2, 1);
-    const auto dotHit = LaunchpadWindow::Hit(layout, 21, 0, 2,
-        nextDot.x + nextDot.width / 2, nextDot.y + nextDot.height / 2);
-    Check(dotHit.kind == LaunchpadWindow::HitKind::Page && dotHit.index == 1, "the page dot opens its page");
+    using LaunchpadHit = LaunchpadWindow::HitKind;
+    const auto pagerHit = [](const auto& view, int page, int pages, const WidgetRect& rect, bool collection = false) {
+        return LaunchpadWindow::Hit(view, 0, page, pages, rect.x + rect.width / 2, rect.y + rect.height / 2,
+                                    collection).kind;
+    };
+    Check(!layout.dots && layout.previous.x < layout.page.x && layout.page.x + layout.page.width < layout.next.x &&
+          pagerHit(layout, 0, 2, layout.next) == LaunchpadHit::Next &&
+          pagerHit(layout, 1, 2, layout.previous) == LaunchpadHit::Previous &&
+          pagerHit(layout, 1, 2, layout.next) == LaunchpadHit::None &&
+          pagerHit(layout, 0, 1, layout.next) == LaunchpadHit::None,
+          "the classic page number is flanked by arrows that respect page limits");
+    const auto collectionLayout = LaunchpadWindow::LayoutFor(900, 540, true);
+    const auto popupLayout = LaunchpadWindow::PopupLayoutFor(390, 400);
+    Check(!collectionLayout.dots && !popupLayout.dots &&
+          pagerHit(collectionLayout, 0, 2, collectionLayout.next, true) == LaunchpadHit::Next &&
+          pagerHit(popupLayout, 0, 2, popupLayout.next, true) == LaunchpadHit::Next,
+          "classic collection pages and independent Dock collection popups keep arrow navigation");
     Check(LaunchpadWindow::Hit(layout, 21, 0, 2, layout.width - 38, 42).kind ==
         (LaunchpadWindow::MaximizeAvailable ? LaunchpadWindow::HitKind::Maximize : LaunchpadWindow::HitKind::None),
         "the maximize hit area follows feature availability");
-    Check(LaunchpadWindow::PagerDot(layout, 0, 1, 0).width == 0 &&
-          LaunchpadWindow::PagerDot(layout, 0, 100, 99).width == 0,
-          "single-page and distant page dots have no hit area");
-    const auto distant = LaunchpadWindow::PagerDot(layout, 98, 100, 99);
-    Check(LaunchpadWindow::Hit(layout, 21, 98, 100,
+    Check(LaunchpadWindow::PagerDot(layout, 0, 2, 1).width == 0 &&
+          LaunchpadWindow::PagerDot(expanded, 0, 1, 0).width == 0 &&
+          LaunchpadWindow::PagerDot(expanded, 0, 100, 99).width == 0,
+          "classic, single-page and distant page dots have no hit area");
+    const auto distant = LaunchpadWindow::PagerDot(expanded, 98, 100, 99);
+    Check(LaunchpadWindow::Hit(expanded, 21, 98, 100,
         distant.x + distant.width / 2, distant.y + distant.height / 2).index == 99,
         "a bounded row still reaches the last page");
     const auto cellHit = LaunchpadWindow::Hit(layout, 21, 0, 2, last.x + last.width / 2, last.y + last.height / 2);
@@ -1307,7 +1321,7 @@ int main(int argc, char** argv) {
             return CallNextHookEx(nullptr, code, w, l);
         }, nullptr, GetCurrentThreadId());
         for (int step = 0; step < 4; ++step) {
-            // Blank glass beside the page dots: no icon or text drawn there.
+            // 页脚左侧留白处没有图标或文字，仍应接收指针消息。
             SetCursorPos(open.left + MulDiv(70, dpi, 96) + step * 7, open.bottom - MulDiv(30, dpi, 96) - step * 3);
             INPUT move{};
             move.type = INPUT_MOUSE;

@@ -1,0 +1,82 @@
+name: OrbitDesk Native 1.2.0 · Windows x64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [desktop/native-120-classic]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 准备安装包解压工具和官方依赖
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'innounp.zip'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/jrathlev/InnoUnpacker-Windows-GUI/4f37232766a9227d899e9a15a21e1301c0b7a36d/innounp-2/bin/innounp-2.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '1439F8D9E24B19E7D0B31B9C427BA4533387522A370C39280F17D3371EB7FEBF') {
+            throw 'innounp 2.67.9 的 SHA-256 校验失败。'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/innounp"
+          # 由 Prepare-Runtime 和 Prepare-Taskbar 校验安装器和每项依赖，不执行安装器。
+          Invoke-WebRequest 'https://github.com/HloongDev/Lumedesktop/releases/download/v1.2.0/LumeSetup-1.2.0.exe' -OutFile "$env:RUNNER_TEMP/LumeSetup-1.2.0.exe"
+      - name: 编译、打包并解包核验，运行启动台和灵动岛测试
+        run: |
+          $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw '未找到 VS 2022 C++ 工具链。' }
+          & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $env:CMAKE_BUILD_PARALLEL_LEVEL = [Math]::Max(1, [int][Math]::Round([Environment]::ProcessorCount * 0.8))
+          $env:VSLANG = '1033'
+          ./Build.ps1 -Installer "$env:RUNNER_TEMP/LumeSetup-1.2.0.exe" -InnoUnp "$env:RUNNER_TEMP/innounp/innounp.exe"
+          $bin = 'build-artifacts/native-rebuild/settings-shell'
+          $tests = @('lume-island-tools-session-test', 'lume-island-notification-session-test', 'lume-remake-island-test', 'lume-remake-dock-test', 'lume-island-anchor-test', 'lume-launchpad-fullscreen-test', 'lume-remake-upgrade-startup-test')
+          cmake --build $bin --target $tests
+          if ($LASTEXITCODE) { throw '单元测试编译失败。' }
+          ctest --test-dir $bin --output-on-failure --no-tests=error -R '^lume-(island-(tools|notification)-session-test|island-anchor-test|remake-(dock|island|upgrade-startup)|launchpad-fullscreen)$'
+          if ($LASTEXITCODE) { throw '回归测试失败。' }
+      - name: 整理本次提交的产物和校验值
+        run: |
+          $reports = @(Get-ChildItem 'build-artifacts/native-rebuild/package-remake/*/verification.json')
+          if ($reports.Count -ne 1) { throw '应当恰好生成一份安装包校验报告。' }
+          $report = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
+          if ($report.revision -ne $env:GITHUB_SHA -or (Get-FileHash -LiteralPath $report.installer).Hash -ne $report.sha256) {
+            throw '校验报告与本次构建不一致。'
+          }
+          $out = New-Item -ItemType Directory -Path build-artifacts/setup
+          Copy-Item -LiteralPath $report.installer -Destination $out
+          "$($report.sha256)  $(Split-Path $report.installer -Leaf)" | Set-Content "$out/SHA256SUMS.txt" -Encoding ascii
+          "portable=$($report.stage)" >> $env:GITHUB_ENV
+          "Windows x64 · $($report.payloadFiles) 个文件 · SHA-256: $($report.sha256)" >> $env:GITHUB_STEP_SUMMARY
+      - name: 上传安装版
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitDesk-Native-1.2.0-Windows-x64-setup
+          path: build-artifacts/setup/
+          if-no-files-found: error
+          retention-days: 7
+      - name: 上传免安装版
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitDesk-Native-1.2.0-Windows-x64-portable
+          path: ${{ env.portable }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: 输出编译错误摘要
+        if: failure()
+        run: |
+          Get-ChildItem build-artifacts/native-rebuild/package-remake/*/*.log -ErrorAction SilentlyContinue |
+            ForEach-Object { Select-String -LiteralPath $_.FullName -Pattern 'error |FAILED:|fatal error|Error on line' | Select-Object -First 20 }

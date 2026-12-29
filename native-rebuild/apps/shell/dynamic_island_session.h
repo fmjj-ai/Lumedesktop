@@ -2,7 +2,6 @@
 #include "apps/shell/material_selection_request.h"
 
 #include "core/dynamic_island/island_model.h"
-#include "core/pomodoro/pomodoro_timer.h"
 #include "core/settings/file_store.h"
 #include "core/ui/page_bridge.h"
 #include "core/widget/widget_preferences.h"
@@ -54,9 +53,6 @@ struct DynamicIslandSessionOptions {
     std::function<void(bool playing)> externalSetPlaying;
     std::function<void()> openSettings;
     std::function<void()> openUpdateSettings;
-    std::function<void()> openReminderSettings;
-    std::function<void()> openPomodoroSettings;
-    std::function<void()> openCountdownSettings;
     platform::windows::IslandWindow::EditWidget editWidget;
     std::function<std::uint64_t()> monotonicMillis;
     // The calendar todo store shared with the calendar and today todo widgets.
@@ -150,8 +146,6 @@ public:
     platform::windows::IslandPreviewFrame PreviewCompactWidget(dynamic_island::CompactWidget);
     void ReleasePreview();
     bool ShowNotice(const std::string& taskId,const std::wstring& title,const std::wstring& time);
-    void RecordTodoReminder(const std::wstring& title, const std::wstring& time, const std::string& taskId = {});
-    void RecordPomodoroReminder(pomodoro::Phase phase);
     const widget::Preferences& Snapshot() const;
     void Shutdown();
     bool Running() const;

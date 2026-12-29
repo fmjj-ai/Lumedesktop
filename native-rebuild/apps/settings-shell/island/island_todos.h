@@ -10,7 +10,7 @@ class IslandTodos {
 public:
     explicit IslandTodos(DesktopWidgetController& widgets) : widgets_(widgets) {}
 
-    platform::windows::IslandTodoSource Source(std::function<void()> openPage) {
+    platform::windows::IslandTodoSource Source() {
         using namespace platform::windows;
         IslandTodoSource source;
         source.forDay = [this](calendar::Date day) { return Adapter().ForDay(day); };
@@ -22,7 +22,6 @@ public:
             const auto tasks = widgets_.SharedTodos();
             return tasks && tasks->Read().writable;
         };
-        source.openCalendar = std::move(openPage);
         source.openTask = [this](const std::string& id) {
             if (!id.empty()) widgets_.OpenTask({}, id);
         };

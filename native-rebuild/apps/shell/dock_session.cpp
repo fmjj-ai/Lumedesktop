@@ -1436,35 +1436,35 @@ struct DockSession::Impl {
     bool OpenLaunchpad(HMONITOR monitor) {
         if (!prefs.launchpadEnabled || !Running() || stopped) return false;
         std::optional<std::size_t> slot = activeSlot;
-        RECT anchor = ActiveDock().ScreenBounds();
+        RECT anchor{};
         if (monitor) {
             MONITORINFO info{sizeof(info)};
             if (!GetMonitorInfoW(monitor, &info)) return false;
-            anchor = info.rcMonitor;
-            // A menu bar may be present on more displays than the Dock.
-            // A launchpad on such a display must not hide another screen's Dock.
             slot.reset();
             for (std::size_t i = 0; i < projected.size(); ++i) {
                 if (MonitorFromRect(&projected[i].bounds, MONITOR_DEFAULTTONULL) != monitor) continue;
                 slot = i;
                 break;
             }
+            // 没有 Dock 的显示器以工作区底边为锚点，锚点留在目标屏内。
+            if (!slot) anchor = {info.rcWork.left, info.rcWork.bottom - 1, info.rcWork.right, info.rcWork.bottom};
         }
+        if (slot) anchor = docks[*slot]->ScreenBounds();
+        const auto edge = slot ? prefs.edge : dock::Edge::Bottom;
         collectionPopup.Hide();
         if (launchpad.Visible()) {
             if (!monitor || MonitorFromWindow(launchpad.Handle(), MONITOR_DEFAULTTONULL) == monitor) return true;
             launchpad.Hide();
         }
-        // Never resume the previous display's timeline, DPI or backing surface
-        // on a different monitor. Release its coverage before assigning a slot.
-        if (launchpad.CoversScreen() && MonitorFromWindow(launchpad.Handle(), MONITOR_DEFAULTTONULL) !=
-            MonitorFromRect(&anchor, MONITOR_DEFAULTTOPRIMARY)) launchpad.Stop();
+        // 跨屏重开时不沿用上一块屏幕的关闭动画、DPI 或材质。
+        if (IsWindowVisible(launchpad.Handle()) && MonitorFromWindow(launchpad.Handle(), MONITOR_DEFAULTTONULL) !=
+            MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST)) launchpad.Stop();
         // Reopening on another display can interrupt the previous close.
         if (launchpadSlot && launchpadSlot != slot && *launchpadSlot < projected.size())
             docks[*launchpadSlot]->SetLaunchpadCover(false);
         if (slot) activeSlot = *slot;
         launchpadSlot = slot;
-        if (launchpad.Show(anchor, prefs.frosted, prefs.edge, prefs.transparent, prefs.acrylic)) return true;
+        if (launchpad.Show(anchor, prefs.frosted, edge, prefs.transparent, prefs.acrylic)) return true;
         SyncLaunchpadDock();
         error = "launchpad"; Changed(false);
         return false;

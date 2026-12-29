@@ -307,7 +307,91 @@ void ClipboardPolicy() {
     tools.files.push_back(L"staged");policy.days=1;
     tools.ApplyPreferences(true,true,200,policy);
     Check(!tools.FindClip(first)&&tools.history.size()==1,"expire only old records");
-    tools.ClearHistory();Check(tools.history.empty()&&tools.files.size()==1,"clearing history preserves file stash");
+    tools.ClearUnlocked();Check(tools.history.empty()&&tools.files.size()==1,"clearing history preserves file stash");
+}
+std::uint64_t AddClip(platform::windows::IslandToolsData& tools,const wchar_t* text) {
+    platform::windows::IslandClip clip;clip.text=text;
+    Check(tools.Remember(std::move(clip)),"record clipboard fixture");
+    return tools.history[tools.LockedCount()]->id;
+}
+std::vector<std::uint64_t> ClipIds(const platform::windows::IslandToolsData& tools) {
+    std::vector<std::uint64_t> ids;
+    for(const auto& clip:tools.history)ids.push_back(clip->id);
+    return ids;
+}
+void ClipboardLocks() {
+    using namespace platform::windows;
+    using Policy=IslandToolsData::Policy;
+    IslandToolsData tools;
+    Policy policy;policy.order=Policy::Order::MostUsed;
+    tools.ApplyPreferences(true,true,4,policy);
+    const auto a=AddClip(tools,L"A"), b=AddClip(tools,L"B"), c=AddClip(tools,L"C"), d=AddClip(tools,L"D");
+    Check(tools.ToggleClipLock(a)&&tools.ToggleClipLock(b)&&tools.LockedCount()==2&&
+        ClipIds(tools)==std::vector{a,b,d,c},"locks form a stable leading group");
+    Check(!tools.CanMoveClip(1,2)&&!tools.MoveClip(2,1)&&!tools.MoveClip(0,4)&&!tools.RemoveClip(a)&&
+        !tools.ToggleClipLock(0)&&tools.ClipIndex(0)==tools.history.size(),"reject cross-group moves, protected removal and missing IDs");
+    Check(tools.MoveClip(1,0)&&tools.MoveClip(0,1)&&tools.MoveClip(1,0)&&
+        ClipIds(tools)==std::vector{b,a,d,c},"move locked entries in both directions");
+    Check(!tools.Remember(*tools.FindClip(a))&&tools.Remember(*tools.FindClip(a),true)&&tools.FindClip(a)->uses==2&&
+        tools.MarkUsed(c)&&ClipIds(tools)==std::vector{b,a,c,d},"count fresh uses without reordering locks; automatic order still applies to ordinary entries");
+    Check(tools.MoveClip(2,3)&&tools.MarkUsed(c)&&tools.FindClip(c)->uses==3&&
+        ClipIds(tools)==std::vector{b,a,d,c},"manual ordinary order survives use-count updates");
+    for(const auto id:{a,c}) {
+        auto old=std::make_shared<IslandClip>(*tools.FindClip(id));
+        old->lastUse=1;
+        tools.history[tools.ClipIndex(id)]=std::move(old);
+    }
+    policy.days=1;
+    tools.ApplyPreferences(true,true,4,policy);
+    Check(ClipIds(tools)==std::vector{b,a,d}&&!tools.Expire(),"only unlocked entries expire");
+    tools.ApplyPreferences(true,true,1,policy);
+    IslandClip blocked;blocked.text=L"new";
+    Check(!tools.Remember(blocked)&&tools.ClipboardFull()&&ClipIds(tools)==std::vector{b,a},
+        "lowering capacity and rejected captures preserve every lock");
+    tools.ApplyPreferences(true,true,4,policy);
+    Check(tools.ToggleClipLock(a)&&!tools.FindClip(a)->locked&&tools.RemoveClip(a),"unlock restores ordinary removal");
+    const auto unlocked=AddClip(tools,L"unlocked");
+    tools.files.push_back(L"staged");
+    Check(tools.FindClip(unlocked)&&tools.ClearUnlocked()&&!tools.ClearUnlocked()&&
+        ClipIds(tools)==std::vector{b}&&tools.files.size()==1,"clear only unlocked records and leave the stash alone");
+}
+void ClipboardManualOrder() {
+    namespace fs=std::filesystem;
+    using namespace platform::windows;
+    using Policy=IslandToolsData::Policy;
+    const auto directory=fs::temp_directory_path()/(L"LumeClipOrder-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+    fs::create_directory(directory);
+    const auto file=directory/L"island.tools";
+    Policy policy;policy.order=Policy::Order::MostUsed;
+    std::uint64_t a,b,c,d,e;
+    {
+        IslandToolsData tools(file);
+        tools.ApplyPreferences(true,true,20,policy);
+        a=AddClip(tools,L"A");b=AddClip(tools,L"B");c=AddClip(tools,L"C");d=AddClip(tools,L"D");e=AddClip(tools,L"E");
+        Check(tools.ToggleClipLock(a)&&tools.ToggleClipLock(b)&&tools.MoveClip(1,0),"set locked order before restart");
+        Check(tools.MarkUsed(e)&&tools.MoveClip(2,4)&&ClipIds(tools)==std::vector{b,a,d,c,e},"drag ordinary entry across multiple rows");
+        tools.Flush();
+    }
+    {
+        IslandToolsData tools(file);
+        tools.ApplyPreferences(true,true,20,policy);
+        Check(tools.LockedCount()==2&&ClipIds(tools)==std::vector{b,a,d,c,e}&&tools.FindClip(e)->uses==2,
+            "reopen encrypted storage and apply the nondefault startup policy without sorting either group");
+        const auto added=AddClip(tools,L"new");
+        Check(tools.MarkUsed(e)&&ClipIds(tools)==std::vector{b,a,added,d,c,e},"new copies enter the ordinary group without disturbing existing order");
+        policy.order=Policy::Order::FirstCopy;
+        tools.ApplyPreferences(true,true,20,policy);
+        policy.order=Policy::Order::MostUsed;
+        tools.ApplyPreferences(true,true,20,policy);
+        Check(tools.history[0]->id==b&&tools.history[1]->id==a&&tools.history[2]->id==e,
+            "explicit policy change resumes automatic sorting of ordinary records only");
+        tools.ClearUnlocked();tools.Flush();
+    }
+    {
+        IslandToolsData tools(file);
+        Check(tools.LockedCount()==2&&ClipIds(tools)==std::vector{b,a},"clearing persists the protected locked group");
+    }
+    fs::remove(file);fs::remove(directory);
 }
 void History() {
     namespace fs=std::filesystem;using namespace platform::windows;
@@ -347,7 +431,8 @@ void History() {
 int main() {
     try {
         Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"initialize native apartment");
-        NativeDisplayPreferences();ResetCurrentStyle();AutoPopupPreference();Preferences();Commands();ClipboardPolicy();History();CoUninitialize();
+        NativeDisplayPreferences();ResetCurrentStyle();AutoPopupPreference();Preferences();Commands();
+        ClipboardPolicy();ClipboardLocks();ClipboardManualOrder();History();CoUninitialize();
         std::cout<<"PASS style reset, popup preference, tools settings, protocol, local history and watcher lifecycle\n";return 0;
     }catch(const std::exception& error){std::cerr<<"FAIL: "<<error.what()<<'\n';return 1;}
 }

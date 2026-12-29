@@ -81,7 +81,7 @@ IslandController::~IslandController() { Shutdown(); }
 
 bool IslandController::Initialize(HINSTANCE instance, const std::string& preferencesPath,
         std::function<void()> changed, std::function<void()> openSettings, bool english,
-        std::function<void()> openUpdates, std::function<void()> openFeatures, IslandTodoSource todos) {
+        std::function<void()> openUpdates, IslandTodoSource todos) {
     Shutdown();
     try {
         if (!std::filesystem::u8path(preferencesPath).is_absolute()) return false;
@@ -91,7 +91,6 @@ bool IslandController::Initialize(HINSTANCE instance, const std::string& prefere
         changed_ = std::move(changed);
         openSettings_ = std::move(openSettings);
         openUpdates_ = std::move(openUpdates);
-        openFeatures_ = std::move(openFeatures);
         todos_ = std::move(todos);
 
         // Read only the widget switch (including its normal backup recovery).
@@ -128,7 +127,6 @@ bool IslandController::Start() {
         };
         options.openSettings = openSettings_;
         options.openUpdateSettings = openUpdates_ ? openUpdates_ : openSettings_;
-        options.openReminderSettings = openFeatures_ ? openFeatures_ : openSettings_;
         options.todos = todos_;
         options.onFeaturesChanged = changed_;
         options.weatherUpdatedAt = [this] { return weatherActive_ ? weatherObservedAt_ : 0; };
@@ -191,7 +189,7 @@ void IslandController::Shutdown() {
         LocalSettingsFileStore files;
         if (shell::IslandToolsPreferences(files,preferencesPath_).Snapshot().history.clearOnExit) {
             IslandToolsData stored(std::filesystem::u8path(preferencesPath_ + ".tools"));
-            stored.ClearHistory();
+            stored.ClearUnlocked();
         }
     }
     Stop();
@@ -199,7 +197,6 @@ void IslandController::Shutdown() {
     mediaMessage_ = 0;
     openSettings_ = {};
     openUpdates_ = {};
-    openFeatures_ = {};
     todos_ = {};
     requestWeather_ = {};
     openWeatherSettings_ = {};

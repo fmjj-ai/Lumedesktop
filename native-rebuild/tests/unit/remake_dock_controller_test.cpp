@@ -355,82 +355,81 @@ void Scenario() {
     Check(platform::windows::dock_ui::Language() == "zh-TW", "runtime accepts traditional language");
     dock.SetLanguage("en");
     Check(platform::windows::dock_ui::Language() == "en", "runtime accepts English language");
-    Check(dock.OpenLaunchpad(MonitorFromWindow(dock.Handle(), MONITOR_DEFAULTTONEAREST)),
-          "open native launchpad from the menu bar's monitor");
-    RECT launchpadBounds{};
-    MONITORINFO launchpadMonitor{sizeof(launchpadMonitor)};
-    const auto fullPad=Find(window_ids::LaunchpadClass);
-    const auto dockCovered = [&] {
-        const auto barWindow = Find(window_ids::DockBarClass);
-        return barWindow && IsWindow(dock.Handle()) && !IsWindowVisible(dock.Handle()) &&
-            !IsWindowVisible(barWindow);
-    };
-    const auto glassSuspended = [&] {
-        return GetPropW(Find(window_ids::DockBarClass), window_ids::DockLaunchpadCoverProp) != nullptr;
-    };
+    const auto home = MonitorFromWindow(dock.Handle(), MONITOR_DEFAULTTONEAREST);
+    Check(dock.OpenLaunchpad(home), "open the classic launchpad from the menu bar on the Dock monitor");
+    auto pad = Find(window_ids::LaunchpadClass);
     const auto dockVisible = [&] {
         const auto barWindow = Find(window_ids::DockBarClass);
         return barWindow && IsWindowVisible(dock.Handle()) && IsWindowVisible(barWindow) &&
             !GetPropW(barWindow, window_ids::DockLaunchpadCoverProp);
     };
-    Check(IsWindowVisible(fullPad) && dockCovered() && glassSuspended(), "opening hides both Dock layers and suspends the glass");
-    // The fallback foreground can still be growing during the opening animation.
-    Check(PumpUntil([&] {
-        return GetWindowRect(fullPad, &launchpadBounds) &&
-            GetMonitorInfoW(MonitorFromWindow(fullPad, MONITOR_DEFAULTTONEAREST), &launchpadMonitor) &&
-            EqualRect(&launchpadBounds, &launchpadMonitor.rcMonitor);
-    }), "default fullscreen launchpad fills the monitor");
-    Check(IsWindowVisible(fullPad) && dockCovered(), "the Dock stays hidden under the fullscreen launchpad");
-    Check(dock.ToggleLaunchpad(), "close native launchpad");
-    if (IsWindowVisible(fullPad))
-        Check(dockCovered() && !glassSuspended(), "closing primes the glass without showing either Dock layer");
-    Check(PumpUntil([&] { return !IsWindowVisible(fullPad) && dockVisible(); }),
-        "the resident Dock returns when the launchpad closes");
-    auto maximized = dock.Snapshot();
-    maximized.launchpadMaximized = true;
-    Check(dock.Apply(maximized) && dock.ToggleLaunchpad(), "open the saved maximized launchpad");
-    Pump(250);
-    const auto topmost = [&] {
-        return (GetWindowLongPtrW(dock.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    const auto boundsOn = [&](HMONITOR monitor) {
+        MONITORINFO info{sizeof(info)};
+        RECT bounds{};
+        Check(IsWindowVisible(pad) && MonitorFromWindow(pad, MONITOR_DEFAULTTONULL) == monitor &&
+            GetMonitorInfoW(monitor, &info) && GetWindowRect(pad, &bounds) &&
+            bounds.left >= info.rcWork.left && bounds.top >= info.rcWork.top &&
+            bounds.right <= info.rcWork.right && bounds.bottom <= info.rcWork.bottom &&
+            !EqualRect(&bounds, &info.rcWork), "classic launchpad stays inside the target work area");
+        return bounds;
     };
-    Check(dockCovered(), "saved fullscreen preference also hides both Dock layers");
-    Check(dock.ToggleLaunchpad(), "close the maximized launchpad");
-    Check(IsWindowVisible(fullPad) ? dockCovered() : dockVisible(),
-        "the resident Dock stays hidden on the first frame of the close");
-    Check(PumpUntil(dockVisible), "the resident Dock returns as the grid recedes");
-    if (IsWindowVisible(fullPad))
-        Check(SendMessageW(dock.Handle(), WM_NCHITTEST, 0, 0) == HTTRANSPARENT,
-            "a partially returned Dock does not accept clicks");
-    Check(dock.ToggleLaunchpad(), "reopen the maximized launchpad");
-    Pump(350);
-    Check(IsWindowVisible(fullPad) && dockCovered() && glassSuspended(), "a rapid reopen suspends the Dock material again");
+    const auto leftAnchored = [&] {
+        const RECT bounds = boundsOn(home);
+        RECT dockBounds{};
+        Check(GetWindowRect(Find(window_ids::DockBarClass), &dockBounds) &&
+            bounds.left == dockBounds.right + MulDiv(16, GetDpiForWindow(pad), 96) && dockVisible(),
+            "the menu bar uses the actual left Dock anchor and leaves the Dock visible");
+        return bounds;
+    };
+    const RECT original = leftAnchored();
     auto compact = dock.Snapshot();
-    compact.launchpadMaximized = false;
+    auto smaller = compact;
+    smaller.launchpadScale = dock::MinLaunchpadScale;
+    smaller.launchpadMaximized = true;
+    Check(dock.Apply(smaller), "apply a smaller panel with a saved maximized preference");
+    const RECT reduced = leftAnchored();
+    Check(Read(files, path).launchpadScale == dock::MinLaunchpadScale &&
+        reduced.right - reduced.left < original.right - original.left &&
+        reduced.bottom - reduced.top < original.bottom - original.top,
+        "the persisted panel size resizes the native window without enabling fullscreen");
     files.failWrites = true;
-    Check(!dock.Apply(compact) && dock.Snapshot().launchpadMaximized && dockCovered(),
-        "a failed restore save preserves the preference and effective Dock visibility");
+    Check(!dock.Apply(compact) && dock.Snapshot().launchpadScale == smaller.launchpadScale && dockVisible(),
+        "a failed resize save restores the previous size preference and keeps the Dock visible");
     files.failWrites = false;
-    Check(dock.Apply(compact) && !dock.Snapshot().launchpadMaximized && dockCovered(),
-        "a legacy compact preference does not reveal the Dock under the fullscreen launchpad");
-    Check(dock.ToggleLaunchpad(), "close the launchpad with the legacy preference");
-    Check(PumpUntil([&] { return !IsWindowVisible(fullPad) && dockVisible(); }),
-        "the Dock is available for another summon after the crossfade releases input");
+    Check(dock.Apply(compact), "restore the original classic size");
+    const RECT restored = leftAnchored();
+    Check(EqualRect(&original, &restored), "restoring panel size restores its original geometry");
+
+    for (const auto& display : platform::windows::ConnectedDisplayMonitors()) {
+        const auto target = MonitorFromRect(&display.bounds, MONITOR_DEFAULTTONULL);
+        if (target == home) continue;
+        Check(dock.OpenLaunchpad(target), "the menu bar can reopen the launchpad on a monitor without a Dock");
+        pad = Find(window_ids::LaunchpadClass);
+        const RECT bounds = boundsOn(target);
+        MONITORINFO info{sizeof(info)};
+        Check(GetMonitorInfoW(target, &info) &&
+            bounds.bottom == info.rcWork.bottom - 1 - MulDiv(16, GetDpiForWindow(pad), 96) &&
+            std::abs((bounds.left - info.rcWork.left) - (info.rcWork.right - bounds.right)) <= 1 && dockVisible(),
+            "a Dock-free monitor uses its own bottom center and leaves the other Dock visible");
+        Check(dock.OpenLaunchpad(home), "return to the Dock monitor during the previous panel's close");
+        pad = Find(window_ids::LaunchpadClass);
+        leftAnchored();
+    }
+    Check(dock.ToggleLaunchpad() && dockVisible() && PumpUntil([&] { return !IsWindowVisible(pad); }),
+        "closing the classic launchpad does not hide the Dock");
     auto summoned = compact;
-    summoned.launchpadMaximized = true;
     summoned.summonMode = dock::SummonMode::Shortcut;
-    summoned.summonShortcutCode = 6 * 256 + VK_F24;  // Ctrl+Shift+F24, sent directly below.
+    summoned.summonShortcutCode = 6 * 256 + VK_F24;  // Ctrl+Shift+F24，由下方直接发送。
     Check(dock.Apply(summoned) && dock.SummonHotkeyRegistered(), "register the isolated summon shortcut");
     const auto helper = FindWindowExW(HWND_MESSAGE, nullptr, L"LumeDockSession", nullptr);
     Check(helper != nullptr, "find the current isolated Dock helper");
+    const auto topmost = [&] {
+        return (GetWindowLongPtrW(dock.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    };
     SendMessageW(helper, WM_HOTKEY, 0x7b6, 0);
-    Check(topmost() && dock.ToggleLaunchpad(), "open the full launchpad with an already summoned Dock");
-    Pump(80);
-    Check(dockCovered(), "a summoned Dock is hidden too");
-    Check(dock.ToggleLaunchpad(), "start closing the fullscreen launchpad");
-    if (IsWindowVisible(fullPad))
-        Check(dockCovered(), "the summoned Dock stays hidden while the launchpad closes");
-    Check(PumpUntil([&] { return !IsWindowVisible(fullPad) && topmost() && dockVisible(); }),
-        "the summoned Dock returns after the backdrop finishes closing");
+    Check(topmost() && dock.ToggleLaunchpad() && dockVisible(), "opening the classic launchpad leaves a summoned Dock visible");
+    Check(dock.ToggleLaunchpad() && PumpUntil([&] { return !IsWindowVisible(pad); }) && topmost() && dockVisible(),
+        "closing the classic launchpad preserves the summoned Dock");
     SendMessageW(helper, WM_HOTKEY, 0x7b6, 0);
     Check(!topmost() && dockVisible() && dock.Apply(compact),
         "the original summon owner can restore the Dock itself");

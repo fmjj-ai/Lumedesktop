@@ -823,27 +823,36 @@ void Scenario(const fs::path& root) {
     Check(island.SetEnabled(false) && stopped(), "saved-layout checks leave the island disabled");
     const auto file=root / "dynamic-island.json.tools";
     using namespace lume::platform::windows;
+    std::uint64_t lockedId;
     {
         IslandToolsData model(file);
-        IslandClip clip;clip.text=L"exit fixture";
+        IslandClip clip;clip.text=L"locked exit fixture";
         model.files.push_back(prefs.wstring());
-        Check(model.Remember(clip),"seed private history");model.Flush();
+        Check(model.Remember(clip),"seed private history");
+        lockedId=model.history.front()->id;
+        Check(model.ToggleClipLock(lockedId),"lock a private entry");
+        clip.text=L"ordinary exit fixture";
+        Check(model.Remember(clip),"seed an ordinary entry");model.Flush();
     }
-    Check(island.SetEnabled(true) && island.Features().historyCount==1,"restore history before exit");
+    Check(island.SetEnabled(true) && island.Features().historyCount==2,"restore history before exit");
     const auto restored = island.Features().tools;
     Check(!restored.clipboardEnabled && restored.stashEnabled &&
           (GetWindowLongPtrW(island.Handle(), GWL_EXSTYLE) & WS_EX_ACCEPTFILES),
           "saved file stash opt-in restores file drops without enabling clipboard history");
-    Check(island.SetEnabled(false) && IslandToolsData(file).history.size()==1,"toggling off is not exit");
+    Check(island.SetEnabled(false) && IslandToolsData(file).history.size()==2,"toggling off is not exit");
     island.Shutdown();
     {
         IslandToolsData model(file);
-        Check(model.history.empty() && model.files.size()==1,"exit while disabled clears only clipboard history");
-        IslandClip clip;clip.text=L"another fixture";model.Remember(clip);model.Flush();
+        Check(model.history.size()==1&&model.history.front()->id==lockedId&&model.history.front()->locked&&
+            model.files.size()==1,"exit while disabled preserves locked history and file stash");
+        IslandClip clip;clip.text=L"another fixture";
+        Check(model.Remember(clip),"seed ordinary entry again");model.Flush();
     }
-    Check(initialize() && island.SetEnabled(true) && island.Features().historyCount==1,"restore for enabled exit");
+    Check(initialize() && island.SetEnabled(true) && island.Features().historyCount==2,"restore for enabled exit");
     island.Shutdown();
-    Check(IslandToolsData(file).history.empty(),"enabled exit clears history");
+    const IslandToolsData model(file);
+    Check(model.history.size()==1&&model.history.front()->id==lockedId&&model.history.front()->locked&&
+        model.files.size()==1,"exit while enabled also preserves locked history and file stash");
 }
 }  // namespace
 

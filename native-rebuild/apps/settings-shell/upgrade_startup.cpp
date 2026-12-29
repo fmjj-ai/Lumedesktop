@@ -15,7 +15,7 @@ namespace {
 using application_settings::StartupEntry;
 using application_settings::SameStartupEntry;
 using Microsoft::WRL::ComPtr;
-constexpr wchar_t Canonical[] = L"Lume", Preview[] = L"Lumedesktop";
+constexpr wchar_t Canonical[] = L"OrbitDesk", Preview[] = L"OrbitDesk.Preview";
 constexpr wchar_t RunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t ApprovalKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 bool SamePath(std::wstring left, std::wstring right) {

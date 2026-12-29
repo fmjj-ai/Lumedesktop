@@ -116,19 +116,18 @@ void CheckCompactPlayback() {
     Check(render(false)==date,"pausing restores the selected readout");
     display.compactPlayback=false;
     Check(window.SetDisplay(display) && render(true)==date,"compact playback opt-out keeps the readout");
-    // Recreating a window while reading history can leave the last selected
-    // page in memory. A collapsed notification still owns the whole capsule.
-    window.SetHistorySource(std::make_shared<std::vector<IslandHistoryEntry>>());
+    // 从非首页重建窗口后，折叠状态的通知仍应占用整个胶囊。
+    tools->stashEnabled=true;
     window.Expand(true);
     window.Settle();
     SendMessageW(window.Handle(), WM_MOUSEHWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
     window.Settle();
-    Check(window.Page()==IslandPage::History,"select history before recreating the island");
+    Check(window.Page()==IslandPage::Files,"select the files page before recreating the island");
     window.Stop();
     Check(window.Start(prefs,display) && !window.Expanded(),"restart the island collapsed");
     int starts=0, activations=0;
     IslandNotification notice{"qq:signal:1",L"QQ",L"New notification",[&]{++activations;},"qq","qq"};
-    notice.shown=[&]{++starts;};
+    notice.presented=[&](bool visible){if(visible)++starts;};
     Check(window.ShowNotification(notice),"alert visible before the system preview");
     window.Settle();const auto initial=window.Frame().pixels;
     Check(window.RefreshNotification(notice.id,L"QQ",L"Preview received"),"update the active capsule");

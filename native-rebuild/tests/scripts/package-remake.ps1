@@ -108,7 +108,7 @@ if ($installerSource -match '(?im)^[ \t]*(?:Name|Source):[^\r\n]*;\s*Permissions
     !$installerSource.Contains('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;FA;;;CO)(A;;0x1000A4;;;BU)')) {
     throw 'The installer must preserve existing ACLs and allow users to create only their own storage directories.'
 }
-if ($installerSource -notmatch '(?m)^SetupMutex=Local\\Lume\.Remake\.Setup\.v1\r?$' -or
+if ($installerSource -notmatch '(?m)^SetupMutex=Local\\OrbitDesk\.Native\.Setup\.v1\r?$' -or
     $installerSource -match '(?m)^AppMutex=' -or
     $installerSource -notmatch '#include "installer_shutdown_common\.iss"') {
     throw 'Missing automatic upgrade shutdown or setup instance protection.'
@@ -201,6 +201,20 @@ foreach ($name in $clockFonts) {
     }
     $payload += "ui\assets\fonts\$name"
 }
+# 安装版和免安装版共用同一套许可与对应源码地址。
+$licenseDir = Join-Path $bin 'licenses'
+$null = New-Item -ItemType Directory -Path $licenseDir -Force
+Copy-Item -LiteralPath "$repo/LICENSE", "$repo/THIRD-PARTY.md" -Destination $licenseDir
+Copy-Item -Path "$source/licenses/*" -Destination $licenseDir -Recurse -Force
+$revision = if (Test-Path -LiteralPath "$repo/.git") {
+    git -C $repo rev-parse HEAD
+    if ($LASTEXITCODE) { throw '无法读取源码版本。' }
+} else { 'desktop/native-120-classic' }
+"OrbitDesk $version | AGPL-3.0 | https://github.com/fmjj-ai/Lumedesktop/tree/$revision" |
+    Set-Content -LiteralPath "$licenseDir/SOURCE.txt" -Encoding utf8
+foreach ($license in Get-ChildItem -LiteralPath $licenseDir -Recurse -File) {
+    $payload += [IO.Path]::GetRelativePath($bin, $license.FullName)
+}
 $stage = Join-Path $output 'stage'
 New-RemakeSignedStage -Source $source -Bin $bin -Stage $stage -Payload $payload     -Context $context -Records $signingRecords -Output $output -MakeAppxPath $MakeAppxPath | Out-Host
 foreach ($archive in $localArchives) {
@@ -240,7 +254,7 @@ if ((Test-Path -LiteralPath (Join-Path $repo '.git')) -and (Get-Command git -Err
     if ($LASTEXITCODE) { throw 'Cannot inspect the source worktree.' }
     $dirty = $changes.Count -gt 0
 }
-$setup = Join-Path $output "LumeSetup-$version.exe"
+$setup = Join-Path $output "OrbitDeskSetup-$version.exe"
 $extract = Join-Path $output 'extracted'
 $compiler = $null
 $compilerArgs = @("/DRemakeVersion=$version", "/DRemakeBin=$stage", "/DRemakeOutput=$output")
@@ -274,8 +288,8 @@ foreach ($name in 'Data', 'Wallpapers') {
         throw "Extracted installer must retain the $name directory on uninstall."
     }
 }
-if ($settings -notcontains 'AppId={{8B29B016-65A4-4F35-8F0A-F6D7B9C10101}' -or
-    $settings -cnotcontains 'AppName=Lume' -or
+if ($settings -notcontains 'AppId={{BA1791A5-EBE1-4A2B-91A5-FC1846E00120}' -or
+    $settings -cnotcontains 'AppName=OrbitDesk' -or
     $settings -notcontains "AppVersion=$version" -or
     $settings -notcontains 'DefaultDirName={code:DefaultLumeDir}' -or
     @($settings | Where-Object { $_ -match '^AppMutex=' }).Count -ne 0 -or
@@ -301,9 +315,9 @@ foreach ($relative in $payload) {
 }
 foreach ($binary in @($setup, (Join-Path $extractedApp 'LumeShell.exe'))) {
     $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
-    if ($info.ProductName.Trim() -cne 'Lume' -or $info.ProductVersion.Trim() -ne $version -or
+    if ($info.ProductName.Trim() -cne 'OrbitDesk' -or $info.ProductVersion.Trim() -ne $version -or
         $info.FileVersion.Trim() -ne $version) {
-        throw "Unexpected Lume product name or version in $binary"
+        throw "Unexpected OrbitDesk product name or version in $binary"
     }
 }
 if ($context) {

@@ -191,6 +191,7 @@ void ClipRoundCorners(WidgetBitmap& frame, float radius) {
 
 LaunchpadWindow::Layout LaunchpadWindow::LayoutFor(float width, float height, bool collection,int iconScale, bool maximized) {
     Layout layout;
+    layout.dots = maximized;
     layout.iconSide = (maximized ? 88.f : IconSize) * std::clamp(iconScale, 50, 120) / 100.f;
     layout.width = width;
     layout.height = height;
@@ -2186,10 +2187,8 @@ struct LaunchpadWindow::Impl {
         p.owner = window;
         p.frosted = Full() || frosted;
         p.studioScope = lume::platform::windows::glass_scope::Dock; // Part of the Dock: one glass with it.
-        // Frosted: exactly the desktop widgets' material profile, so the
-        // launchpad and the widgets cannot drift apart. Liquid glass ignores
-        // the profile.
-        p.opticalProfile = Full() ? LumeLaunchpadBackdropProfile : frosted ? 1 : 3;
+        // 经典启动台与 Dock 使用同一磨砂色调，独立收纳弹窗保留原有材质。
+        p.opticalProfile = Full() ? LumeLaunchpadBackdropProfile : (compact && frosted ? 1 : 3);
         p.lightForeground = 1;
         p.cornerRadius = Radius() * std::min(s, 1.f);
         p.reducedMotion = reducedMotion;

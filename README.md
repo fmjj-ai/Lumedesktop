@@ -1,10 +1,16 @@
-# Lume Desktop 1.2.0
+# OrbitDesk Native 1.2.0 · Windows x64
 
-这里是 Lume 1.2.0 的 Windows 原生客户端、测试和安装器工程。可以直接从源码编译 `LumeShell.exe`，也可以用正式版中的固定运行依赖生成本地安装包。
+这是基于 [Lume 1.2.0 完整原生客户端](https://github.com/HloongDev/Lumedesktop/tree/1883ecf9f3d69cd0bcfb52edbc2312d6b21b1d6f) 的非官方个人定制版，保留原生桌面、设置界面、灵动岛液态材质、缩放与动画。
 
-**下载源码**：请使用本仓库的 [1.2.0 客户端源码 ZIP](https://github.com/HloongDev/Lumedesktop/releases/download/v1.2.0/Lume-1.2.0-source.zip) 或克隆 `main`。早期 `v1.2.0` 标签的 GitHub 自动压缩包只包含部分模块。
+- **启动台**：经典小窗，默认 900 × 540 DIP，材质跟随 Dock。可在 Dock 设置中独立调整窗口大小和图标大小。
+- **灵动岛**：保留即时提醒和待办处理，不显示或写入提醒历史，已有归档文件不会被删除。
+- **剪贴板**：在灵动岛设置中启用剪贴板历史后，从展开的岛内切到剪贴板。点锁图标切换锁定，金色锁定项始终在顶部。箭头或拖动只在本组内移动。清除、过期和退出时清空都保留锁定项。手动移动普通项后，主动切换排列方式可恢复自动排序。若锁定项占满容量，请解锁部分记录或调高保留条数。
 
-**安装软件**：在 [1.2.0 发布页](https://github.com/HloongDev/Lumedesktop/releases/tag/v1.2.0) 下载已签名的 `LumeSetup-1.2.0.exe`。个性化材质目前仅支持 **Windows 11 25H2 之后的版本**。
+## Windows 云端构建
+
+向 `desktop/native-120-classic` 推送提交后，打开 [GitHub Actions](https://github.com/fmjj-ai/Lumedesktop/actions/workflows/windows-desktop.yml)，进入对应提交的成功任务，在 **Artifacts** 下载 `setup`（安装版）或 `portable`（免安装版），产物保留 7 天。解压后运行安装器或免安装目录中的 `LumeShell.exe`。使用前请退出其他版本，不要覆盖安装到原版或旧版目录。
+
+本构建没有官方签名，不自动注册签名通知身份。个性化材质的系统要求与上游一致。打包依赖及其许可见 [THIRD-PARTY.md](THIRD-PARTY.md)，个人构建不代表已取得所有外部资源的再分发许可。
 
 ## 快速开始
 

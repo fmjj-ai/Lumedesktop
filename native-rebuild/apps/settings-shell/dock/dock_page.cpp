@@ -327,6 +327,7 @@ void DockPage::Build() {
         &Preferences::launchpadIconScale));
     flag(LaunchpadEnabled, &Preferences::launchpadEnabled);
     if (p.launchpadEnabled) {
+        slider(LaunchpadSize, &Preferences::launchpadScale, dock::MinLaunchpadScale, dock::MaxLaunchpadScale, Percent);
         slider(LaunchpadIcons, &Preferences::launchpadIconScale, 50, 120, Percent);
         rows_.Action(OpenLaunchpad, [this](int) { return dock_.ToggleLaunchpad(); });
     }

@@ -18,6 +18,7 @@ inline constexpr std::size_t IslandTextLimit=65536;
 struct IslandClip {
     std::uint64_t id=0;
     std::uint64_t firstCopy=0,lastUse=0,uses=0;
+    bool locked=false;
     enum class Kind { Text, Files, Image };
     Kind kind=Kind::Text;
     std::wstring text;
@@ -62,19 +63,27 @@ public:
     bool Accepts(const IslandClip&) const;
     bool MarkUsed(std::uint64_t id);
     bool Expire();
-    void ClearHistory();
     bool Remember(IslandClip, bool freshSequence = false);
     std::shared_ptr<const IslandClip> FindClip(std::uint64_t id) const;
     bool RemoveClip(std::uint64_t id);
+    bool ClearUnlocked();
+    bool ToggleClipLock(std::uint64_t id);
+    bool CanMoveClip(std::size_t from,std::size_t to) const;
+    bool MoveClip(std::size_t from,std::size_t to);
+    std::size_t LockedCount() const;
+    std::size_t ClipIndex(std::uint64_t id) const;
+    bool ClipboardFull() const {return clipboardFull_;}
     void Changed();
     void Flush();
 private:
     struct Storage;
     std::unique_ptr<Storage> storage_;
     std::uint64_t nextClipId_=1;
+    bool manualOrder_=false,preferencesApplied_=false,clipboardFull_=false;
     std::uint64_t AllocateClipId();
     bool TrimHistory();
     void SortHistory();
+    bool RemoveExpired();
     void Changed(IslandClip* image);
 };
 }

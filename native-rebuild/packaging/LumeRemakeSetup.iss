@@ -1,7 +1,5 @@
-#define RemakeName "Lume"
-; Keep the existing window identity so older native builds still share one instance.
-#define RemakeStartupName "Lumedesktop"
-#define RemakeAppId "Lumedesktop.Settings"
+#define RemakeName "OrbitDesk"
+#define RemakeAppId "OrbitDesk.Native.Settings"
 
 #if FileExists(RemakeBin + "\notification-identity\Lume.NotificationIdentity.msix")
   #ifndef NotificationIdentityPackageSha256
@@ -14,7 +12,7 @@
 #endif
 #ifdef LumeCodeSigning
   #ifndef SignedNotificationIdentity
-    #error A signed Lume installer requires the production notification identity
+    #error A signed OrbitDesk installer requires the production notification identity
   #endif
 #endif
 
@@ -25,11 +23,11 @@ SignedUninstaller=yes
 SignedUninstallerDir={#SignedUninstallerDirectory}
 SignToolRetryCount=1
 #endif
-AppId={{8B29B016-65A4-4F35-8F0A-F6D7B9C10101}
+AppId={{BA1791A5-EBE1-4A2B-91A5-FC1846E00120}
 AppName={#RemakeName}
 AppVersion={#RemakeVersion}
-AppPublisher=Lume
-SetupMutex=Local\Lume.Remake.Setup.v1
+AppPublisher={#RemakeName}
+SetupMutex=Local\OrbitDesk.Native.Setup.v1
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
@@ -38,17 +36,17 @@ DisableDirPage=no
 UsePreviousAppDir=yes
 UsePreviousTasks=yes
 DisableProgramGroupPage=yes
-DefaultGroupName=Lume
+DefaultGroupName={#RemakeName}
 CloseApplications=no
 RestartApplications=no
 UninstallDisplayIcon={app}\LumeShell.exe
-SetupIconFile=lume.ico
+SetupIconFile=orbitdesk.ico
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
 OutputDir={#RemakeOutput}
-OutputBaseFilename=LumeSetup-{#RemakeVersion}
-VersionInfoCompany=Lume
+OutputBaseFilename=OrbitDeskSetup-{#RemakeVersion}
+VersionInfoCompany={#RemakeName}
 VersionInfoVersion={#RemakeVersion}
 VersionInfoProductVersion={#RemakeVersion}
 VersionInfoProductName={#RemakeName}
@@ -69,6 +67,7 @@ Type: files; Name: "{app}\midnight\midnight.png"
 Type: dirifempty; Name: "{app}\midnight"
 
 [Files]
+Source: "{#RemakeBin}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RemakeBin}\LumeSetupShutdown.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RemakeBin}\LumeGlass.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RemakeBin}\LumeGlass.NOTICE"; DestDir: "{app}"; Flags: ignoreversion
@@ -142,8 +141,8 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"
 Type: files; Name: "{app}\LumeMinimizeHook*.dll.*.old"
 
 [Icons]
-Name: "{group}\Lume"; Filename: "{app}\LumeShell.exe"; WorkingDir: "{app}"; AppUserModelID: "{#RemakeAppId}"
-Name: "{autodesktop}\Lume"; Filename: "{app}\LumeShell.exe"; WorkingDir: "{app}"; AppUserModelID: "{#RemakeAppId}"; Tasks: desktopicon
+Name: "{group}\{#RemakeName}"; Filename: "{app}\LumeShell.exe"; WorkingDir: "{app}"; AppUserModelID: "{#RemakeAppId}"
+Name: "{autodesktop}\{#RemakeName}"; Filename: "{app}\LumeShell.exe"; WorkingDir: "{app}"; AppUserModelID: "{#RemakeAppId}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\LumeShell.exe"; Description: "运行 {#RemakeName}"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: CanLaunchRemake
@@ -152,11 +151,9 @@ Filename: "{app}\LumeShell.exe"; WorkingDir: "{app}"; Flags: nowait skipifnotsil
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
-  ProductUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8B29B016-65A4-4F35-8F0A-F6D7B9C10101}_is1';
-  PreviewUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{01A2757E-972E-7146-AC7B-B68E58940F0D}_is1';
+  ProductUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{BA1791A5-EBE1-4A2B-91A5-FC1846E00120}_is1';
 
 #include "installer_shutdown_common.iss"
-#include "installer_renamed_startup.iss"
 #include "installer_notification_identity.iss"
 
 function GetDriveTypeW(Root: String): Integer;
@@ -221,7 +218,7 @@ begin
   Security.Length := SizeOf(Security);
   Security.Inherit := False;
   if not StorageDescriptor(StorageDacl, 1, Security.Descriptor, 0) then
-    RaiseException('无法准备 Lume 数据目录权限：' + Name);
+    RaiseException('无法准备 OrbitDesk 数据目录权限：' + Name);
   try
     { An existing directory is never opened for a permissions change. }
     if not CreateStorage(Path, Security) then
@@ -244,8 +241,7 @@ function IsInstalledLume(const Path: String): Boolean;
 begin
   Result := RegisteredDirectory(HKLM32, ProductUninstallKey, Path) or
     RegisteredDirectory(HKLM64, ProductUninstallKey, Path) or
-    RegisteredDirectory(HKCU, ProductUninstallKey, Path) or
-    RegisteredDirectory(HKCU, PreviewUninstallKey, Path);
+    RegisteredDirectory(HKCU, ProductUninstallKey, Path);
 end;
 
 function CanUseInstallDir(const Path: String): Boolean;
@@ -287,80 +283,16 @@ function DefaultLumeDir(Param: String): String;
 begin
   if GetDriveTypeW('D:\') = 3 then
   begin
-    Result := 'D:\Lume';
+    Result := 'D:\OrbitDeskNative';
     Exit;
   end;
-  Result := ExpandConstant('{localappdata}\Programs\Lume');
-end;
-
-function IsOwnShortcut(const FileName: String): Boolean;
-var
-  Shell, Link: Variant;
-  Target, Arguments, Preview: String;
-begin
-  Result := False;
-  if not FileExists(FileName) then Exit;
-  try
-    Shell := CreateOleObject('WScript.Shell');
-    Link := Shell.CreateShortcut(FileName);
-    Target := Link.TargetPath;
-    Arguments := Link.Arguments;
-    if Arguments <> '' then Exit;
-    Result := (CompareText(Target, ExpandConstant('{app}\LumeShell.exe')) = 0) or
-      (CompareText(Target, ExpandConstant('{app}\LumeRemake.exe')) = 0);
-    if not Result and RegQueryStringValue(HKCU, PreviewUninstallKey,
-      'Inno Setup: App Path', Preview) then
-      Result := CompareText(Target, AddBackslash(Preview) + 'LumeRemake.exe') = 0;
-  except
-    Log('Could not identify shortcut: ' + FileName);
-  end;
-end;
-
-procedure RetireOldShortcuts(const Kind: String);
-var
-  Folder, Current, Old: String;
-  Entry: TFindRec;
-begin
-  Folder := ExpandConstant('{user' + Kind + '}\');
-  if Kind = 'desktop' then Current := ExpandConstant('{autodesktop}\Lume.lnk')
-  else Current := ExpandConstant('{group}\Lume.lnk');
-  if not IsOwnShortcut(Current) then Exit;
-  if FindFirst(Folder + 'Lume*.lnk', Entry) then
-  begin
-    try
-      repeat
-        Old := Folder + Entry.Name;
-        if (CompareText(Old, Current) <> 0) and IsOwnShortcut(Old) then DeleteFile(Old);
-      until not FindNext(Entry);
-    finally
-      FindClose(Entry);
-    end;
-  end;
-  Old := Folder + 'Lumedesktop.lnk';
-  if IsOwnShortcut(Old) then DeleteFile(Old);
-  Old := Folder + 'Lume 重制版.lnk';
-  if IsOwnShortcut(Old) then DeleteFile(Old);
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if not RemakeLaunchReady then Exit;
-  if CurStep = ssDone then
-  begin
-    RetirePreviewUninstall;
-    Exit;
-  end;
-  if CurStep <> ssPostInstall then Exit;
-  UpdateRenamedStartup;
-  RetireOldShortcuts('programs');
-  if WizardIsTaskSelected('desktopicon') then RetireOldShortcuts('desktop');
+  Result := ExpandConstant('{localappdata}\Programs\OrbitDeskNative');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Target, Previous: String;
+  Target: String;
   Upgrading, Missing: Boolean;
-  ExitCode: Integer;
 begin
   { /DIR and response files can bypass the directory page. Check before shutdown. }
   Target := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
@@ -369,26 +301,11 @@ begin
      not SafeStoragePath(AddBackslash(Target) + 'Wallpapers', Missing) then
     Result := '无法安全访问安装目录下的 Data 或 Wallpapers。请检查目录权限，并确保路径不是链接。'
   else if not CanUseInstallDir(Target) then
-    Result := '请选择空文件夹、已有 Lume 的安装目录，或仅保留 Data、Wallpapers 数据目录的原安装位置。'
+    Result := '请选择空文件夹、已有 OrbitDesk 的安装目录，或仅保留 Data、Wallpapers 数据目录的原安装位置。'
   else if (ExpandConstant('{param:LUMEUPDATE|0}') = '1') and not Upgrading then
-    Result := '未找到要更新的 Lume 安装，请重新打开 Lume 后重试。'
+    Result := '未找到要更新的 OrbitDesk 安装，请重新打开 OrbitDesk 后重试。'
   else
-  begin
     Result := PrepareLumeInstallation;
-    { A manual move from the temporary preview folder must close its instance
-      before the common single-instance identity opens the renamed program. }
-    if (Result = '') and RegQueryStringValue(HKCU, PreviewUninstallKey,
-      'Inno Setup: App Path', Previous) and
-      (CompareText(Target, RemoveBackslashUnlessRoot(Previous)) <> 0) and
-      FileExists(AddBackslash(Previous) + 'LumeRemake.exe') then
-    begin
-      if (not Exec(ExpandConstant('{tmp}\LumeSetupShutdown.exe'),
-        '--directory "' + AddBackslash(Previous) + '."',
-        ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode)) or
-        ((ExitCode <> 0) and (ExitCode <> 10)) then
-        Result := '请退出正在运行的 Lume 后重试，原有配置和登录数据将保留。';
-    end;
-  end;
 end;
 
 procedure RemoveOwnedLogonTask(const ProductName, Executable: String);
@@ -411,7 +328,7 @@ begin
     if (CompareText(TaskPath, Executable) = 0) and (Arguments = '--tray-only') then
       Root.DeleteTask(TaskName, 0);
   except
-    Log('Lumedesktop logon task absent or unavailable. ' + GetExceptionMessage);
+    Log('OrbitDesk logon task absent or unavailable. ' + GetExceptionMessage);
   end;
 end;
 
@@ -439,13 +356,8 @@ begin
     '--directory "' + ExpandConstant('{app}\.') + '"',
     ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode)) or
     ((ResultCode <> 0) and (ResultCode <> 10)) then
-    RaiseException('无法关闭 Lume，请退出后重新卸载。');
+    RaiseException('无法关闭 OrbitDesk，请退出后重新卸载。');
   RemoveInstalledNotificationIdentity;
   Executable := ExpandConstant('{app}\LumeShell.exe');
-  RemoveOwnedStartup('Lume', Executable);
-  RemoveOwnedStartup('Lumedesktop', Executable);
-  { An incomplete preview rename can retain its former filename. }
-  Executable := ExpandConstant('{app}\LumeRemake.exe');
-  RemoveOwnedStartup('Lume', Executable);
-  RemoveOwnedStartup('Lumedesktop', Executable);
+  RemoveOwnedStartup('OrbitDesk', Executable);
 end;

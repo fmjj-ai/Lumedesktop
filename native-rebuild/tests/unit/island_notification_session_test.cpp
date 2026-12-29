@@ -4,7 +4,6 @@
 #include <objbase.h>
 #include <gdiplus.h>
 #include <algorithm>
-#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <map>
@@ -80,12 +79,6 @@ void ClickMiddle(HWND window) {
     RECT area{}; Check(GetClientRect(window, &area) != FALSE, "notification has a client area");
     const auto point = MAKELPARAM((area.right - area.left) / 2, (area.bottom - area.top) / 2);
     SendMessageW(window, WM_LBUTTONDOWN, 0, point); SendMessageW(window, WM_LBUTTONUP, 0, point);
-}
-void ClickHistory(HWND window, int x, int y) {
-    const auto dpi = static_cast<int>(std::lround(GetDpiForWindow(window) * 1.2f));
-    const auto point = MAKELPARAM(MulDiv(x, dpi, 96), MulDiv(y, dpi, 96));
-    SendMessageW(window, WM_LBUTTONDOWN, 0, point);
-    SendMessageW(window, WM_LBUTTONUP, 0, point);
 }
 void Advance(shell::DynamicIslandSession& session, shell::IslandReminderTick& context, unsigned minutes) {
     for (unsigned i = 0; i < minutes; ++i) {
@@ -328,39 +321,34 @@ void CheckSquidwardPresentation(layer::Context& policy) {
     Check(IslandWindows().empty() && voiceStarts == 6 && voiceStops == 6,
         "shutdown leaves no mirrored windows or outstanding voice leases");
 }
-void CheckReminderHistory() {
+void CheckNotificationsWithoutArchive() {
     Files files;
     shell::IslandReminderTick context;
     context.localDay = 20000;
     context.minuteOfDay = 12 * 60;
     unsigned opened = 0;
-    std::string openedTask;
     shell::DynamicIslandSessionOptions options;
-    options.preferencesPath = "history-island.json";
+    options.preferencesPath = "no-archive-island.json";
     options.notificationContext = [&] { return context; };
     options.monotonicMillis = [&] { return context.nowMs; };
     options.notificationAllowed = [&] { return !context.locked; };
     options.openUpdateSettings = [&] { ++opened; };
-    options.todos.openTask = [&](const std::string& task) { openedTask = task; };
-    const std::string path = "history-island-reminder-history.json";
+    const std::string path = "no-archive-island-reminder-history.json";
+    const auto checkNoArchive = [&] {
+        Check(!files.Exists(path) && !files.Exists(path + ".tmp"), "notifications do not create an archive");
+    };
     {
         shell::DynamicIslandSession session(GetModuleHandleW(nullptr), options, &files);
-        Check(session.Restore() && !session.ShowUpdateNotice("9.3.0") && !files.Exists(path),
-            "the disabled island neither displays nor records an update");
+        Check(session.Restore() && !session.ShowUpdateNotice("9.3.0"), "the disabled island blocks an update popup");
         session.HandlePage(PageCommand::IslandEnable);
         session.HandlePage(PageCommand::IslandAutoHideOff);
         context.locked = true;
-        Check(!session.ShowUpdateNotice("9.3.0") && !files.Exists(path),
-            "a locked session cannot consume an update reminder");
+        Check(!session.ShowUpdateNotice("9.3.0"), "a locked session cannot consume an update reminder");
         context.locked = false;
-        Check(session.UpdateRemindersEnabled() && session.ShowUpdateNotice("9.3.0"),
+        Check(session.UpdateRemindersEnabled() && session.ShowUpdateNotice("9.3.0") && Overlay(session.Handle()),
             "an enabled island presents update reminders by default");
-        const auto history = Json::parse(files.values.at(path));
-        Check(history["entries"].size() == 1 && history["entries"][0]["kind"] == "update" &&
-            history["entries"][0]["body"].get<std::string>().find("9.3.0") != std::string::npos,
-            "one actual update popup creates one durable history row");
-        Check(!session.ShowUpdateNotice("9.3.1") && Json::parse(files.values.at(path)) == history,
-            "a busy island defers the next update without recording it");
+        Check(!session.ShowUpdateNotice("9.3.1"), "a busy island defers the next update");
+        checkNoArchive();
         Pump(200);
         ClickMiddle(session.Handle());
         Check(opened == 1, "clicking the update popup opens the update settings callback once");
@@ -370,66 +358,24 @@ void CheckReminderHistory() {
         Saved(session, "waterIntervalMinutes", 15);
         Saved(session, "waterEnabled", true);
         Advance(session, context, 15);
-        const auto updated = Json::parse(files.values.at(path));
-        Check(updated["entries"].size() == 2 && updated["entries"][0]["kind"] == "water" &&
-            updated["entries"][1] == history["entries"][0], "history includes the newest care reminder first");
+        Check(Overlay(session.Handle()), "scheduled care reminders still appear without an archive");
+        checkNoArchive();
     }
+    // 旧版会裁剪超限的历史文件；新版恢复和投递都应原样保留它。
+    const auto row = Json{{"kind", "water"}, {"title", "Water"}, {"body", "Time for water"}, {"displayedAt", 1700000000}};
+    auto entries = Json::array();
+    for (int i = 0; i < 25; ++i) entries.push_back(row);
+    const auto archived = Json{{"version", 1}, {"entries", std::move(entries)}}.dump(2);
+    files.values[path] = archived;
     {
         shell::DynamicIslandSession session(GetModuleHandleW(nullptr), options, &files);
         Check(session.Restore() && !session.UpdateRemindersEnabled(), "restart restores the reminder preferences");
-        const auto history = Json::parse(files.values.at(path));
+        Check(files.values.at(path) == archived, "restoring the island leaves the existing archive intact");
         Saved(session, "updateEnabled", true);
         Check(session.ShowUpdateNotice("9.3.1"), "enabling update reminders allows the next popup");
-        const auto updated = Json::parse(files.values.at(path));
-        Check(updated["entries"].size() == 3 && updated["entries"][0]["kind"] == "update" &&
-            updated["entries"][1] == history["entries"][0] && updated["entries"][2] == history["entries"][1],
-            "reopening the island reloads history and keeps it when appending a new reminder");
-        session.HandlePage(PageCommand::IslandDisable);
-        session.RecordPomodoroReminder(pomodoro::Phase::Focus);
-        session.RecordPomodoroReminder(pomodoro::Phase::ShortBreak);
-        const auto withPomodoro = Json::parse(files.values.at(path))["entries"];
-        Check(withPomodoro.size() == 5 && withPomodoro[0]["kind"] == "pomodoro" &&
-            withPomodoro[1]["kind"] == "pomodoro" && withPomodoro[0]["title"] != withPomodoro[1]["title"],
-            "audible focus and rest completions can be recorded with the island closed");
-        session.RecordTodoReminder(L"Calendar task", L"12:30", "task-17");
-        Check(Json::parse(files.values.at(path))["entries"][0]["taskId"] == "task-17",
-            "new to-do history preserves the task destination");
     }
-    auto older = Json::parse(files.values.at(path));
-    const auto oldRow = older["entries"].back();
-    while (older["entries"].size() < 25) older["entries"].push_back(oldRow);
-    files.values[path] = older.dump();
-    {
-        shell::DynamicIslandSession session(GetModuleHandleW(nullptr), options, &files);
-        Check(session.Restore(), "restore an existing oversized history");
-        const auto trimmed = Json::parse(files.values.at(path))["entries"];
-        Check(trimmed.size() == 20 && trimmed[0] == older["entries"][0] &&
-            trimmed[19] == older["entries"][19], "migration keeps the newest twenty rows and prunes the file");
-        session.RecordTodoReminder(L"Newest", L"12:31", "task-18");
-        const auto appended = Json::parse(files.values.at(path))["entries"];
-        Check(appended.size() == 20 && appended[0]["taskId"] == "task-18" && appended[19] == trimmed[18],
-            "adding a twenty-first reminder evicts the oldest");
-        session.Open();
-        Pump(320);
-        ClickHistory(session.Handle(), 110, 14);
-        Pump(250);
-        RECT client{};
-        Check(GetClientRect(session.Handle(), &client) != FALSE, "expanded history has a client area");
-        const auto dpi = static_cast<int>(std::lround(GetDpiForWindow(session.Handle()) * 1.2f));
-        const int panelWidth = MulDiv(client.right, 96, dpi);
-        files.fail = true;
-        ClickHistory(session.Handle(), panelWidth - 39, 92);
-        Check(Json::parse(files.values.at(path))["entries"] == appended && openedTask.empty(),
-            "a failed deletion leaves the record in storage and does not open it");
-        files.fail = false;
-        ClickHistory(session.Handle(), panelWidth - 39, 92);
-        const auto remaining = Json::parse(files.values.at(path))["entries"];
-        Check(remaining.size() == 19 && remaining[0]["taskId"] == "task-17" && openedTask.empty(),
-            "deleting one row removes just that entry durably");
-        Pump(200);
-        ClickHistory(session.Handle(), 100, 92);
-        Check(openedTask == "task-17", "clicking the remaining to-do opens the task restored from history");
-    }
+    Check(files.values.at(path) == archived && !files.Exists(path + ".tmp"),
+        "notification delivery and shutdown leave the existing archive intact");
 }
 void Scenario() {
     Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize isolated COM apartment");
@@ -502,13 +448,13 @@ void Scenario() {
         Check(Overlay(window) && State(session)["expanded"] == true && GetForegroundWindow() == foreground,
             "care notification click opens its island detail without activating another window");
         Check(todoFinds == 0 && todoMutations == 0 && weatherSettings == 0 && files.values == beforeCareRead,
-            "reading care details neither enters todo history nor opens settings or changes preferences");
+            "reading care details neither enters the todo store nor opens settings or changes preferences");
         session.HandlePage(PageCommand::IslandCollapse);
         Check(!Overlay(window) && State(session)["expanded"] == false,
             "explicit collapse closes care details and restores the configured desktop layer");
         session.HandlePage(PageCommand::IslandExpand);
         SendMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), 0); Pump(180);
-        Check(todoFinds == 0 && todoMutations == 0, "care notifications never enter todo lookup, history or mutations");
+        Check(todoFinds == 0 && todoMutations == 0, "care notifications never look up or mutate todos");
         session.HandlePage(PageCommand::IslandCollapse);
         Advance(session, context, 15); Check(Overlay(window), "next interval can display another transient notice");
         session.HandlePage(PageCommand::IslandDisable);
@@ -584,7 +530,7 @@ void Scenario() {
     Check(defaultVoiceCalls == 0, "ordinary care, weather and default work reminders never request voice playback");
     CheckSquidwardPresentation(policy);
     CheckNotificationDispatcher();
-    CheckReminderHistory();
+    CheckNotificationsWithoutArchive();
     layer::Stop(); layer::contextReader = {}; CoUninitialize();
 }
 } // namespace

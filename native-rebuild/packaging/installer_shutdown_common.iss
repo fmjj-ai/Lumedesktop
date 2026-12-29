@@ -93,18 +93,18 @@ begin
     Exit;
   end;
   LumeHookInstallationDone := False;
-  Log('正在关闭此安装目录中的旧版 Lume。');
+  Log('正在关闭此安装目录中的旧版 OrbitDesk。');
   try
     ExtractTemporaryFile('LumeSetupShutdown.exe');
     if not Exec(ExpandConstant('{tmp}\LumeSetupShutdown.exe'),
       '--directory "' + ExpandConstant('{app}\.') + '"',
       ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-      Result := '无法启动 Lume 退出工具，请重试安装。'
+      Result := '无法启动 OrbitDesk 退出工具，请重试安装。'
     else if ResultCode = 2 then
       Result := '无法验证此安装目录，请选择有效的安装文件夹后重试。安装文件尚未更改。'
     else if (ResultCode <> 0) and (ResultCode <> 10) then
-      Result := '未能关闭此安装目录中的 Lume，请退出旧版后重试。安装文件尚未更改。';
-    Log('Lume 退出工具结果：' + IntToStr(ResultCode));
+      Result := '未能关闭此安装目录中的 OrbitDesk，请退出旧版后重试。安装文件尚未更改。';
+    Log('OrbitDesk 退出工具结果：' + IntToStr(ResultCode));
     if Result = '' then
     begin
       if not MoveAsideHookFile('LumeMinimizeHook64.dll', LumeHook64Previous) then
@@ -114,7 +114,7 @@ begin
     end;
   except
     Log(GetExceptionMessage);
-    Result := '无法运行 Lume 退出工具，请重试安装。';
+    Result := '无法运行 OrbitDesk 退出工具，请重试安装。';
   end;
   if Result <> '' then
   begin

@@ -132,7 +132,8 @@ void IslandFeaturesPage::BuildTools(const shell::IslandFeatureState& state) {
         rows_.Choice({L"排列顺序",L"排列順序",L"Sort by"},
             {tr({L"最近使用",L"最近使用",L"Recently used"}),tr({L"首次复制",L"首次複製",L"First copied"}),tr({L"使用次数",L"使用次數",L"Most used"})},
             static_cast<int>(p.order),save([](Tools& next,int i){next.history.order=static_cast<Policy::Order>(i);}));
-        flag({L"退出时清空",L"結束時清空",L"Clear on exit"},&Policy::clearOnExit);
+        flag({L"退出时清空",L"結束時清空",L"Clear on exit"},&Policy::clearOnExit,
+            {L"只清空未锁定的剪贴板记录。",L"只清空未鎖定的剪貼簿記錄。",L"Clears only unlocked clipboard entries."});
         rows_.MultiChoice({L"记录的内容",L"記錄的內容",L"Content to record"},
             {L"关闭的类型不再记录，已有记录会保留。代码和颜色按文字处理。",L"關閉的類型不再記錄，已有記錄會保留。程式碼和顏色視為文字。",L"Existing entries are kept. Code and colors count as text."},
             {tr({L"文字",L"文字",L"Text"}),tr({L"链接",L"連結",L"Links"}),tr({L"图片",L"圖片",L"Images"}),tr({L"文件",L"檔案",L"Files"})},
